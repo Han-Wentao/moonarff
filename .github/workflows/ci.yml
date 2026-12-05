@@ -17,6 +17,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Install pinned official MoonBit
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh -o /tmp/moon-install.sh
@@ -34,10 +37,12 @@ jobs:
       - run: moon update
       - run: moon check --target "${{ matrix.target }}" --deny-warn
       - run: moon build --target "${{ matrix.target }}" --deny-warn
-      - if: matrix.target != 'wasm'
-        run: moon test --target "${{ matrix.target }}" --deny-warn
-      - if: matrix.target != 'wasm'
-        run: |
+      - run: moon test --target "${{ matrix.target }}" --deny-warn
+      - name: Exact rational statistics oracle
+        run: python scripts/statistics_oracle.py
+        env:
+          ORACLE_TARGET: ${{ matrix.target }}
+      - run: |
           moon run examples/ingestion --target "${{ matrix.target }}" --deny-warn
           moon run examples/curation --target "${{ matrix.target }}" --deny-warn
           moon run examples/inspection --target "${{ matrix.target }}" --deny-warn

@@ -45,3 +45,123 @@ test "profile empty and overflowing numeric columns are explicit" {
   }
   assert_true(rejected)
 }
+
+///|
+test "regression: sample variance retains small spread at large offsets" {
+  let data = parse(
+    "@relation r\n@attribute x numeric\n@data\n10000000000000000\n10000000000000002\n",
+  )
+  match profile(data).columns[0] {
+    NumericProfile(s) => assert_eq(s.sample_variance, Some(2.0))
+    _ => fail("numeric summary")
+  }
+}
+
+///|
+test "regression: constant columns have exactly zero variance" {
+  let data = parse(
+    "@relation r\n@attribute x numeric\n@data\n0.1\n0.1\n0.1\n0.1\n0.1\n0.1\n0.1\n0.1\n0.1\n0.1\n",
+  )
+  match profile(data).columns[0] {
+    NumericProfile(s) => {
+      assert_eq(s.mean, Some(0.1))
+      assert_eq(s.sample_variance, Some(0.0))
+    }
+    _ => fail("numeric summary")
+  }
+}
+
+///|
+test "variance avoids overflowing an intermediate sum of squares" {
+  let data = parse(
+    "@relation r\n@attribute x numeric\n@data\n-1e154\n0\n1e154\n",
+  )
+  match profile(data).columns[0] {
+    NumericProfile(s) => {
+      assert_eq(s.mean, Some(0.0))
+      assert_true((s.sample_variance.unwrap() / 1.0e308 - 1.0).abs() < 1.0e-14)
+    }
+    _ => fail("numeric summary")
+  }
+}
+
+///|
+test "nonfinite observations are never returned as finite summaries" {
+  for
+    cells in [
+      [Number(@double.infinity)],
+      [Number(@double.neg_infinity)],
+      [Number(@double.infinity), Number(@double.infinity)],
+      [Number(0.0), Number(@double.infinity)],
+      [Number(0.0 / 0.0)],
+    ] {
+    let data : Dataset = {
+      schema: { relation: "r", attributes: [{ name: "x", kind: Numeric, }], },
+      rows: cells.map(fn(cell) { { values: [cell], weight: 1.0, } }),
+    }
+    let rejected = try {
+      ignore(profile(data))
+      false
+    } catch {
+      Invalid(_) => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+}
+
+///|
+test "profile count missing singleton and finite constant boundaries" {
+  for
+    source in [
+      "@relation r\n@attribute x numeric\n@data\n", "@relation r\n@attribute x numeric\n@data\n?\n?\n",
+    ] {
+    match profile(parse(source)).columns[0] {
+      NumericProfile(s) => {
+        assert_eq(s.count, 0)
+        assert_eq(s.mean, None)
+        assert_eq(s.sample_variance, None)
+        assert_eq(s.minimum, None)
+        assert_eq(s.maximum, None)
+      }
+      _ => fail("numeric summary")
+    }
+  }
+  match
+    profile(parse("@relation r\n@attribute x numeric\n@data\n?\n7\n")).columns[0] {
+    NumericProfile(s) => {
+      assert_eq(s.count, 1)
+      assert_eq(s.missing, 1)
+      assert_eq(s.mean, Some(7.0))
+      assert_eq(s.sample_variance, None)
+    }
+    _ => fail("numeric summary")
+  }
+  match
+    profile(parse("@relation r\n@attribute x numeric\n@data\n1e308\n1e308\n")).columns[0] {
+    NumericProfile(s) => {
+      assert_eq(s.mean, Some(1.0e308))
+      assert_eq(s.sample_variance, Some(0.0))
+    }
+    _ => fail("numeric summary")
+  }
+}
+
+///|
+test "date summaries preserve millisecond spread and ignore instance weights" {
+  let data = parse(
+    "@relation r\n@attribute x date 'yyyy-MM-dd HH:mm:ss.SSS'\n@data\n'2024-01-01 00:00:00.000',{0}\n'2024-01-01 00:00:00.001',{-2.5}\n'2024-01-01 00:00:00.002',{4}\n?\n",
+  )
+  let expected = profile(data)
+  match expected.columns[0] {
+    DateProfile(s) => {
+      assert_eq(s.count, 3)
+      assert_eq(s.missing, 1)
+      assert_eq(s.mean, Some(1704067200001.0))
+      assert_eq(s.sample_variance, Some(1.0))
+    }
+    _ => fail("date summary")
+  }
+  assert_eq(profile(parse(write(data))), expected)
+  assert_eq(profile(parse(write_sparse(data))), expected)
+}

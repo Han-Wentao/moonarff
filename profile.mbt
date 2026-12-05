@@ -35,6 +35,23 @@ pub(all) struct Profile {
 }
 
 ///|
+// Neumaier summation retains low-order terms during cancellation.
+// All callers add bounded, normalized finite values.
+fn profile_sum_add(
+  sum : Double,
+  correction : Double,
+  value : Double,
+) -> (Double, Double) {
+  let next = sum + value
+  let error = if sum.abs() >= value.abs() {
+    sum - next + value
+  } else {
+    value - next + sum
+  }
+  (next, correction + error)
+}
+
+///|
 fn numeric_summary(
   rows : Array[Record],
   index : Int32,
@@ -43,12 +60,13 @@ fn numeric_summary(
   let mut missing = 0
   let mut minimum = @double.infinity
   let mut maximum = @double.neg_infinity
-  let mut mean = 0.0
-  let mut m2 = 0.0
   for row in rows {
     match row.values[index] {
       Missing => missing += 1
       Number(x) | DateValue(x) => {
+        if !finite(x) {
+          raise Invalid("numeric profile requires finite observations")
+        }
         count += 1
         if x < minimum {
           minimum = x
@@ -56,46 +74,105 @@ fn numeric_summary(
         if x > maximum {
           maximum = x
         }
-        if count == 1 {
-          mean = x
-        } else {
-          let old = mean
-          let n = count.to_double()
-          mean = old * ((n - 1.0) / n) + x / n
-          m2 += (x - old) * (x - mean)
-          if !finite(mean) || !finite(m2) {
-            raise Invalid(
-              "numeric profile overflow; values exceed finite summary range",
-            )
-          }
-        }
       }
       _ => raise Invalid("numeric profile received a nonnumeric cell")
     }
   }
+  if count == 0 {
+    return {
+      count,
+      missing,
+      minimum: None,
+      maximum: None,
+      mean: None,
+      sample_variance: None,
+    }
+  }
+  // Preserve singleton and constant columns exactly, including subnormals.
+  if minimum == maximum {
+    return {
+      count,
+      missing,
+      minimum: Some(minimum),
+      maximum: Some(maximum),
+      mean: Some(minimum),
+      sample_variance: if count < 2 {
+        None
+      } else {
+        Some(0.0)
+      },
+    }
+  }
+  // A midpoint shift retains small spreads at large offsets. Halving first
+  // avoids overflow for opposite finite extremes; the range-based midpoint
+  // avoids unnecessary underflow for tiny, nearby values.
+  let range = maximum - minimum
+  let center = if finite(range) {
+    minimum + range / 2.0
+  } else {
+    minimum / 2.0 + maximum / 2.0
+  }
+  let scale = (minimum - center).abs().max((maximum - center).abs())
+  let mut sum = 0.0
+  let mut correction = 0.0
+  for row in rows {
+    match row.values[index] {
+      Number(x) | DateValue(x) => {
+        let (next, error) = profile_sum_add(
+          sum,
+          correction,
+          (x - center) / scale,
+        )
+        sum = next
+        correction = error
+      }
+      _ => ()
+    }
+  }
+  let normalized_mean = (sum + correction) / count.to_double()
+  let mean = center + scale * normalized_mean
+  // Recenter in a second pass, rather than subtracting raw moments or using
+  // products of two differently rounded online means. Normalization avoids
+  // overflowing a sum of squares when the final sample variance is finite.
+  let mut squares = 0.0
+  let mut square_correction = 0.0
+  let mut residual = 0.0
+  let mut residual_correction = 0.0
+  for row in rows {
+    match row.values[index] {
+      Number(x) | DateValue(x) => {
+        let d = (x - center) / scale - normalized_mean
+        let (next, error) = profile_sum_add(squares, square_correction, d * d)
+        squares = next
+        square_correction = error
+        let (next_residual, error_residual) = profile_sum_add(
+          residual, residual_correction, d,
+        )
+        residual = next_residual
+        residual_correction = error_residual
+      }
+      _ => ()
+    }
+  }
+  let residual_sum = residual + residual_correction
+  // Correct for rounding of the normalized mean. The exact centered sum of
+  // squares is nonnegative; clamp only the final roundoff below zero.
+  let normalized_m2 = (squares +
+  square_correction -
+  residual_sum * (residual_sum / count.to_double())).max(0.0)
+  let variance = scale * (scale * (normalized_m2 / (count - 1).to_double()))
+  if !finite(mean) || !finite(variance) {
+    raise Invalid(
+      "numeric profile overflow; values exceed finite summary range",
+    )
+  }
   {
     count,
     missing,
-    minimum: if count == 0 {
-      None
-    } else {
-      Some(minimum)
-    },
-    maximum: if count == 0 {
-      None
-    } else {
-      Some(maximum)
-    },
-    mean: if count == 0 {
-      None
-    } else {
-      Some(mean)
-    },
-    sample_variance: if count < 2 {
-      None
-    } else {
-      Some(m2 / (count - 1).to_double())
-    },
+    minimum: Some(minimum),
+    maximum: Some(maximum),
+    mean: Some(mean),
+    sample_variance: Some(variance),
   }
 }
 

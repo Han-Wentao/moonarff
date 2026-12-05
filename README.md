@@ -1,17 +1,17 @@
 # MoonARFF
 
-MoonARFF 是 MoonBit 实现的 ARFF 格式库，用于 Weka 数据交换、数据接入和多实例数据处理。当前发布版本为 0.2.8；本版升级至 MoonBit 1.0.0-rc1 工具链，并在 CI 中校验实际编译器版本。保留此前经独立 Weka 对照修复的日期字段语义及其回归测试。Weka 日期兼容矩阵仍有尚未覆盖的模式与地区边界。项目支持日期、嵌套关系、实例权重与真正增量流式读写。运行时不依赖 Java、Python 或 Weka。
+MoonARFF 是 MoonBit 实现的 ARFF 格式库，用于 Weka 数据交换、数据接入和多实例数据处理。当前发布版本为 0.2.9；修复数值及日期摘要的样本方差精度、常数列均值漂移和中间平方和溢出问题。采用中心平移、缩放、补偿求和与校正双遍方差计算；保留 MoonBit 1.0.0-rc1 工具链和此前日期语义回归。Weka 日期兼容矩阵仍有尚未覆盖的模式与地区边界。项目支持日期、嵌套关系、实例权重与真正增量流式读写。运行时不依赖 Java、Python 或 Weka。
 
 **最终目标是完整兼容 Weka ARFF 格式，包括日期格式及其他必要语义。** 当前版本按可核验的兼容矩阵逐步交付，让 MoonBit 程序保留模式、缺失值、日期时间戳、关系值和权重，再交给下游处理；尚未覆盖的格式语义仍在目标内。列变换、统计和特征编码是辅助功能。英文时区名称解析使用 Java 17.0.2/tzdb 2021e 历史规则，并由 618 个名称、31,500 个独立 Weka 日期/转换/重复字段探针交叉核验；该矩阵不等于所有格式和 locale 的穷尽证明。当前覆盖、已知边界与验收方法见 [格式兼容矩阵](docs/compatibility.md)。
 
 ## 安装与快速开始
 
-需要 `moonc >= 1.0.0-rc1`。本版本使用 `moonc 1.0.0-rc1+3c0520448`（`moon 0.1.20261126`）验证，CI 固定同一工具链并断言实际 `moonc -v` 输出。检查与构建覆盖 wasm-gc、wasm、js、native；测试和示例在 wasm-gc、js、Linux native 执行。Windows native 还需要本机 C 工具链，不能仅凭 MoonBit 安装保证可运行。
+需要 `moonc >= 1.0.0-rc1`。本版本使用 `moonc 1.0.0-rc1+3c0520448`（`moon 0.1.20261126`）验证，CI 固定同一工具链并断言实际 `moonc -v` 输出。检查与构建覆盖 wasm-gc、wasm、js、native；测试、统计独立对照及示例在 wasm-gc、wasm、js、Linux native 执行。Windows native 还需要本机 C 工具链，不能仅凭 MoonBit 安装保证可运行。
 
 ```sh
 moon new arff_consumer
 cd arff_consumer
-moon add Han-Wentao/moonarff@0.2.8
+moon add Han-Wentao/moonarff@0.2.9
 ```
 
 在使用它的包的 `moon.pkg` 中添加：
@@ -41,7 +41,7 @@ moon run . --target js
 
 ## 格式支持
 
-| 能力 | 0.2.8 交付行为（含 0.2.6 日期修复） |
+| 能力 | 0.2.9 交付行为（含 0.2.6 日期修复） |
 | --- | --- |
 | Numeric / Real / Integer | Weka 数值语法及 Double 表示；密集与稀疏读写，保留负零；NaN 数值按缺失处理 |
 | Nominal | 有序声明域，未观察到的类别也保留；字面量 `'?'` 与缺失不同 |
@@ -133,7 +133,7 @@ moon run examples/relational --target js
 - `read_schema` 只验证头部，不保证数据区合法。`validate_schema`、`validate_record`、`validate` 检查程序构造的数据。
 - `project` 按列名选择和重排列；`slice_rows` 采用左闭右开区间；`rename` 支持同时交换列名；`recode_nominal` 保留未出现类别并拒绝冲突。
 - `concatenate` 默认要求相同列契约；只有 `union_domains=true` 才合并类别域。日期格式和嵌套模式必须一致。上述运算深复制嵌套数组并保留权重。
-- `profile` 按记录数提供**未加权**摘要，不把权重当作重复次数；Date 使用 epoch 毫秒的数值摘要，Relational 统计缺失数、非缺失数和直接子记录数。数值溢出报错。
+- `profile` 按记录数提供**未加权**摘要，不把权重当作重复次数；Date 使用 epoch 毫秒的数值摘要，Relational 统计缺失数、非缺失数和直接子记录数。非有限观测值及最终样本方差溢出明确报错，不返回 NaN/无穷摘要；空列和单值列的方差为 `None`，常数列为 `Some(0.0)`。统计定义、精度边界和可复现独立对照见 [统计语义与验证](docs/statistics.md)。
 - `fit_features` 支持 Numeric、Date 毫秒直通和 Nominal one-hot；Text、Relational 要显式移除。`encode_features` 拒绝非单位权重，避免 FeatureBatch 未携带权重造成静默丢失。
 - FeatureBatch 保留 `values` 和 `missing`；解码验证掩码及 one-hot 唯一性。`features_csv`、`feature_dictionary_csv` 分别输出数值矩阵和类别字典，不提供电子表格公式消毒。
 
@@ -156,6 +156,7 @@ moon build --target wasm-gc --deny-warn
 moon test --target wasm-gc --deny-warn
 moon test --target js --deny-warn
 python -m pip install liac-arff==2.5.0
+python scripts/statistics_oracle.py
 python scripts/differential.py
 # 需要 Java 17+ 和 javac；测试脚本下载并校验 Weka 3.8.6 JAR，也可设置 WEKA_JAR。
 python scripts/weka_interop.py
@@ -163,7 +164,7 @@ python scripts/weka_interop.py
 
 当前版本的测试覆盖核心格式、变换、嵌套预算、日期、权重、流式错误和跨块边界。LIAC-ARFF 对照保留 120 份数值／类别／文本输入、240 份密集／稀疏输出。Weka 3.8.6 对照由真实 Java 执行：190 份自建样本加 190 份 Weka 写出的输入，验证 760 份密集／稀疏输出，直接核对内部日期 epoch、权重、嵌套模式及值；日期样本包括英文月份／星期、年内日序、月内周与星期序号、12／24 小时制、AM/PM、文本字段相邻数字及历法切换。脚本同时比较 Weka 的完整／增量解析，并对 MoonARFF 逐字节输入和逐记录输出做一致性检查。
 
-两个差分脚本都在临时副本构建，不改项目。CI 在 js、wasm-gc 执行两类独立对照，并覆盖四目标检查／构建、三个可执行目标的测试和五个示例、接口及格式一致性。样本是确定性合成数据；这些结果证明所列场景的互操作，不代表全部 Weka 文件或所有日期配置均兼容。完整 Weka ARFF 格式与日期语义兼容仍是交付目标，未支持能力须按兼容矩阵逐项补齐和验证。
+两个差分脚本都在临时副本构建，不改项目。CI 在 js、wasm-gc 执行两类独立对照，并覆盖四目标检查／构建、四个可执行目标的测试、550 组独立精确有理数统计对照和五个示例、接口及格式一致性。样本是确定性合成数据；这些结果证明所列场景的互操作，不代表全部 Weka 文件或所有日期配置均兼容。完整 Weka ARFF 格式与日期语义兼容仍是交付目标，未支持能力须按兼容矩阵逐项补齐和验证。
 
 ## 结构与来源
 

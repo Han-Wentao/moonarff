@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Exact-rational public-profile regression (standard library only).
+
+The oracle evaluates sum(x)/n and sum((x-mean)**2)/(n-1) with Fraction
+on the binary64 inputs, not rounded online means or this library's code.
+Python statistics.variance independently checks the exact variance formula.
+Generated assertions run in a temporary checkout; ORACLE_TARGET selects the
+backend. All fixtures are synthetic and deterministic.
+"""
+from fractions import Fraction
+import math
+import os
+from pathlib import Path
+import random
+import shutil
+import statistics
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def number(x):
+    return format(float(x), '.17e')
+
+
+def literal(x):
+    return 'None' if x is None else 'Some(%s)' % number(x)
+
+
+def ulp(x):
+    x = abs(float(x))
+    if x == 0:
+        return 5e-324
+    _, exponent = math.frexp(x)
+    return max(5e-324, math.ldexp(1.0, exponent - 53))
+
+
+def fixtures():
+    cases = [[], [None], [None, None], [7.0], [None, -7.0],
+             [0.0, 2.0], [1., 2., 3., None], [2., 4., 4., 4., 5., 5., 7., 9.],
+             [1e16, 1e16 + 2], [-1e16, -1e16 - 2],
+             [1e12, 1e12 + .125, 1e12 + .25, None],
+             [-1e154, 0., 1e154], [-1e154] * 6 + [1e154] * 6,
+             [1e308, 1e308], [-1e308, -1e308], [1e308, -1e308],
+             [1e200, 1e200 + 1e185], [1e-160, 2e-160, 3e-160],
+             [5e-324, 1e-323], [-5e-324, 5e-324],
+             [0.1] * 1000, [1e308] * 100, [5e-324] * 100,
+             [0.] * 100 + [1.], [1.] * 100 + [0.],
+             [1e150, 1., -1e150], [1e150, -1e150, 1.]]
+    rng = random.Random(20261205)
+    # Dyadic offsets and integer-ULP perturbations preserve small spreads.
+    for exponent in [-520, -300, -50, 0, 30, 50, 52, 100, 300, 500]:
+        base = math.ldexp(1., exponent)
+        step = ulp(base)
+        for _ in range(8):
+            values = [base + rng.randint(-16, 16) * step
+                      for _ in range(rng.randint(2, 40))]
+            cases.extend([values, list(reversed(values)),
+                          [-x for x in values], values + [None, None]])
+    for _ in range(100):
+        values = [rng.randint(-1000000, 1000000) / 128.
+                  for _ in range(rng.randint(2, 100))]
+        cases.extend([values, list(reversed(values))])
+    for values in cases:
+        yield values, False
+    for values in [[0., 1., None], [1700000000000., 1700000000001., 1700000000002.],
+                   [9007199254740989., 9007199254740990., 9007199254740991.]]:
+        yield values, True
+
+
+def exact(values):
+    present = [Fraction.from_float(float(x)) for x in values if x is not None]
+    if not present:
+        return None, None
+    mean = sum(present, Fraction()) / len(present)
+    if len(present) == 1:
+        return float(mean), None
+    variance = sum(((x - mean) ** 2 for x in present), Fraction()) / (len(present) - 1)
+    assert statistics.variance(present) == variance
+    try:
+        return float(mean), float(variance)
+    except OverflowError:
+        return float(mean), math.inf
+
+
+def case_source(index, values, date):
+    mean, variance = exact(values)
+    present = [float(x) for x in values if x is not None]
+    inputs = ','.join(literal(x) for x in values)
+    kind = 'Date("yyyy-MM-dd G HH:mm:ss.SSS")' if date else 'Numeric'
+    cell = 'DateValue(x)' if date else 'Number(x)'
+    # Alternate non-unit weights: profile is intentionally unweighted.
+    setup = '''  let values : Array[Double?] = [%s]
+  let rows = values.mapi(fn(i, value) {
+    { values: [match value { Some(x) => %s; None => Missing }],
+      weight: if i %% 2 == 0 { 0.0 } else { -2.5 }, }
+  })
+  let data : Dataset = { schema: { relation: "oracle", attributes: [{ name: "x", kind: %s }] }, rows }
+''' % (inputs, cell, kind)
+    if variance is not None and math.isinf(variance):
+        body = '''  let rejected = try { ignore(profile(data)); false } catch {
+    Invalid(_) => true
+    _ => false
+  }
+  assert_true(rejected)
+'''
+    else:
+        def check(field, expected, tolerance=None):
+            if expected is None:
+                return '      assert_eq(s.%s, None)\n' % field
+            if tolerance is None:
+                return '      assert_eq(s.%s, Some(%s))\n' % (field, number(expected))
+            return ('      assert_true((s.%s.unwrap() - %s).abs() <= %s)\n'
+                    % (field, number(expected), number(tolerance)))
+        # Mean error is measured in input ULPs, not relative to a near-zero
+        # mean. Variance has a tight relative bound + subnormal rounding.
+        mean_tol = max([ulp(x) for x in present] or [5e-324]) * 4
+        var_tol = None if variance == 0 else (max(abs(variance) * 2e-13, 5e-324 * 4)
+                                            if variance is not None else None)
+        body = '''  match profile(data).columns[0] {
+    NumericProfile(s) | DateProfile(s) => {
+      assert_eq(s.count, %d)
+      assert_eq(s.missing, %d)
+%s%s%s%s    }
+    _ => fail("profile kind")
+  }
+''' % (len(present), len(values) - len(present),
+       check('minimum', min(present) if present else None),
+       check('maximum', max(present) if present else None),
+       check('mean', mean, mean_tol), check('sample_variance', variance, var_tol))
+    return '///|\ntest "exact rational profile %d" {\n%s%s}\n' % (index, setup, body)
+
+
+def main():
+    cases = list(fixtures())
+    target = os.environ.get('ORACLE_TARGET', 'js')
+    with tempfile.TemporaryDirectory(prefix='moonarff-statistics-') as temp:
+        checkout = Path(temp)
+        for item in ROOT.iterdir():
+            if item.name.startswith('.') or item.name in ('_build', 'target', 'scripts'):
+                continue
+            if item.is_dir():
+                shutil.copytree(item, checkout / item.name)
+            else:
+                shutil.copy2(item, checkout / item.name)
+        name = 'statistics_oracle_wbtest.mbt'
+        (checkout / name).write_text('\n'.join(case_source(i, v, d)
+            for i, (v, d) in enumerate(cases)), encoding='utf-8')
+        subprocess.run([os.environ.get('MOON', 'moon'), 'test', name, '--target',
+                        target, '--deny-warn'], cwd=checkout, check=True)
+    print('PASS: %d exact-rational profile cases on %s; mean, sample variance, '
+          'counts, missing, extrema, dates and unweighted semantics' % (len(cases), target))
+
+
+if __name__ == '__main__':
+    main()
