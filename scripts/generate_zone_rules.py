@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Reproduce the deterministic Java 17.0.2 / tzdb 2021e compatibility snapshot.
 
-Queries timezone facts, not implementation source. JDK reflection is used only
+Queries rule facts and Unicode CLDR v39 names, not implementation source.
+Name data: Copyright (c) 1991-2021 Unicode, Inc.; Unicode-DFS-2016.
+Preserve LICENSES/Unicode-CLDR-39.md and THIRD_PARTY_NOTICES.md with output. JDK reflection is used only
 by this developer tool to enumerate candidate change instants; actual offsets
 come from ZoneInfo.getOffsetsByWall. No Java dependency is shipped at runtime.
 """
-import json, re, subprocess, tempfile
+import hashlib, json, re, subprocess, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 JAVA = r'''import java.util.*; import java.io.*; import java.lang.reflect.*;
@@ -50,6 +52,12 @@ public class ExportZoneRules {
  }
 }'''
 def generate():
+ # Refuse to emit bundled CLDR derivatives without their associated documents.
+ notice = ROOT/'LICENSES/Unicode-CLDR-39.md'
+ if (not notice.is_file() or hashlib.sha256(notice.read_bytes()).hexdigest() !=
+     'f2bd33ded550a05d59e8f659416ef382490504548d846e6388b1dffd273aa077' or
+     not (ROOT/'THIRD_PARTY_NOTICES.md').is_file()):
+  raise RuntimeError('Restore the pinned Unicode notice and third-party attribution before generating names')
  source=(ROOT/'date_zone.mbt').read_text(encoding='utf-8')
  ids=sorted(set(re.findall(r'\(\"(?:\\.|[^\"])*\",\s*-?\d+,\s*\d+,\s*\"([^\"]+)\",',source)))
  with tempfile.TemporaryDirectory() as td:
@@ -65,7 +73,7 @@ def generate():
   utc_meta.append((int(ui)//1000,us,len(utc_events)-us))
   if ev: events.extend(tuple(map(int,e.split(','))) for e in ev.split(';'))
   meta.append((int(initial)//1000,int(saving)//1000,start,len(events)-start))
- lines=['///|','/// Generated timezone facts: Java 17.0.2, IANA tzdb 2021e (public domain).','/// Regenerate using scripts/generate_zone_rules.py; see SOURCES.md.','let date_zone_rule_ids : Array[String] = [']
+ lines=['// English name data: Unicode CLDR v39, Copyright (c) 1991-2021 Unicode, Inc.', '// Unicode-DFS-2016; full notice: LICENSES/Unicode-CLDR-39.md.', '// Component boundaries and redistribution: THIRD_PARTY_NOTICES.md.', '///|','/// Generated rules: Java 17.0.2 / IANA tzdb 2021e; CLDR names separately licensed.','/// Regenerate using scripts/generate_zone_rules.py; see SOURCES.md.','let date_zone_rule_ids : Array[String] = [']
  lines += ['  '+json.dumps(id)+',' for id in ids];lines+= [']','','///|','/// (initial raw seconds, modern saving seconds, event start, event count).','let date_zone_rule_meta : Array[(Int32, Int32, Int32, Int32)] = [']
  lines += ['  '+str(m)+',' for m in meta];lines += [']','','///|','/// (local-wall epoch milliseconds, raw seconds, inferred daylight seconds).','let date_zone_rule_events : Array[(Double, Int32, Int32)] = [']
  lines += [f'  ({t}.0, {raw//1000}, {dst//1000}),' for t,raw,dst in events];lines += [']','']

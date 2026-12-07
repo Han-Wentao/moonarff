@@ -1,5 +1,9 @@
+// English name data: Unicode CLDR v39, Copyright (c) 1991-2021 Unicode, Inc.
+// Unicode-DFS-2016; full notice: LICENSES/Unicode-CLDR-39.md.
+// Component boundaries and redistribution: THIRD_PARTY_NOTICES.md.
+
 ///|
-/// Generated timezone facts: Java 17.0.2, IANA tzdb 2021e (public domain).
+/// Generated rules: Java 17.0.2 / IANA tzdb 2021e; CLDR names separately licensed.
 /// Regenerate using scripts/generate_zone_rules.py; see SOURCES.md.
 let date_zone_rule_ids : Array[String] = [
   "ACT", "AET", "AGT", "Africa/Accra", "Africa/Lagos", "Africa/Maseru", "America/Adak",

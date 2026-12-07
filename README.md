@@ -1,6 +1,6 @@
 # MoonARFF
 
-MoonARFF 是 MoonBit 实现的 ARFF 格式库，用于 Weka 数据交换、数据接入和多实例数据处理。当前发布版本为 0.2.9；修复数值及日期摘要的样本方差精度、常数列均值漂移和中间平方和溢出问题。采用中心平移、缩放、补偿求和与校正双遍方差计算；保留 MoonBit 1.0.0-rc1 工具链和此前日期语义回归。Weka 日期兼容矩阵仍有尚未覆盖的模式与地区边界。项目支持日期、嵌套关系、实例权重与真正增量流式读写。运行时不依赖 Java、Python 或 Weka。
+MoonARFF 是 MoonBit 实现的 ARFF 格式库，用于 Weka 数据交换、数据接入和多实例数据处理。当前发布版本为 0.2.10，补齐 CLDR v39 名称数据的完整 Unicode 版权与许可声明，并增加源码和真实发布包的许可检查；保留 0.2.9 修复：数值及日期摘要的样本方差精度、常数列均值漂移和中间平方和溢出问题。采用中心平移、缩放、补偿求和与校正双遍方差计算；保留 MoonBit 1.0.0-rc1 工具链和此前日期语义回归。Weka 日期兼容矩阵仍有尚未覆盖的模式与地区边界。项目支持日期、嵌套关系、实例权重与真正增量流式读写。运行时不依赖 Java、Python 或 Weka。
 
 **最终目标是完整兼容 Weka ARFF 格式，包括日期格式及其他必要语义。** 当前版本按可核验的兼容矩阵逐步交付，让 MoonBit 程序保留模式、缺失值、日期时间戳、关系值和权重，再交给下游处理；尚未覆盖的格式语义仍在目标内。列变换、统计和特征编码是辅助功能。英文时区名称解析使用 Java 17.0.2/tzdb 2021e 历史规则，并由 618 个名称、31,500 个独立 Weka 日期/转换/重复字段探针交叉核验；该矩阵不等于所有格式和 locale 的穷尽证明。当前覆盖、已知边界与验收方法见 [格式兼容矩阵](docs/compatibility.md)。
 
@@ -11,7 +11,7 @@ MoonARFF 是 MoonBit 实现的 ARFF 格式库，用于 Weka 数据交换、数�
 ```sh
 moon new arff_consumer
 cd arff_consumer
-moon add Han-Wentao/moonarff@0.2.9
+moon add Han-Wentao/moonarff@0.2.10
 ```
 
 在使用它的包的 `moon.pkg` 中添加：
@@ -41,7 +41,7 @@ moon run . --target js
 
 ## 格式支持
 
-| 能力 | 0.2.9 交付行为（含 0.2.6 日期修复） |
+| 能力 | 0.2.10 交付行为（含 0.2.6 日期修复） |
 | --- | --- |
 | Numeric / Real / Integer | Weka 数值语法及 Double 表示；密集与稀疏读写，保留负零；NaN 数值按缺失处理 |
 | Nominal | 有序声明域，未观察到的类别也保留；字面量 `'?'` 与缺失不同 |
@@ -170,4 +170,6 @@ python scripts/weka_interop.py
 
 `scanner.mbt` / `header.mbt` / `reader.mbt` / `sparse.mbt` 处理格式；`date.mbt` 实现日期；`writer.mbt` / `sparse_writer.mbt` 负责写出；`stream.mbt` 提供分块适配；数据变换和特征运算分别实现。所有生产功能使用 MoonBit。
 
-采用 [Apache-2.0](LICENSE)。依据公开 ARFF 格式说明独立实现，没有移植 Weka、SciPy 或 LIAC-ARFF 的解析源码。Weka GPL JAR 仅作为外部测试程序下载和调用，不进入模块、仓库或运行时依赖；Java 桥接代码为本项目独立编写。来源和许可证边界见 [SOURCES.md](SOURCES.md)，语义查重范围见 [duplicate-check.md](docs/competition/duplicate-check.md)。代码、测试和文档使用 AI 辅助并经编译、回归及独立实现核验；不据此保证无缺陷或赛事审核通过。
+独立实现代码采用 [Apache-2.0](LICENSE)；内嵌的 CLDR v39 英文时区名称另遵守 [Unicode 完整许可声明](LICENSES/Unicode-CLDR-39.md)。模块许可证表达式为 `Apache-2.0 AND Unicode-DFS-2016`，各组件适用各自条款，不将 CLDR 名称误列为公有领域。分发时须保留 [第三方声明](THIRD_PARTY_NOTICES.md) 和完整 Unicode 许可文件。依据公开 ARFF 格式说明独立实现，没有移植 Weka、SciPy 或 LIAC-ARFF 的解析源码。Weka GPL JAR 仅作为外部测试程序下载和调用，不进入模块、仓库或运行时依赖；Java 桥接代码为本项目独立编写。来源和许可证边界见 [SOURCES.md](SOURCES.md)，语义查重范围见 [duplicate-check.md](docs/competition/duplicate-check.md)。代码、测试和文档使用 AI 辅助并经编译、回归及独立实现核验；不据此保证无缺陷或赛事审核通过。
+
+许可完整性检查：`python scripts/check_licenses.py --self-test`；实际发布 ZIP 可用 `python scripts/check_licenses.py --zip /path/to/package.zip` 核对，检查不依赖联网。

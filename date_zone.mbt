@@ -1,3 +1,7 @@
+// English name data: Unicode CLDR v39, Copyright (c) 1991-2021 Unicode, Inc.
+// Unicode-DFS-2016; full notice: LICENSES/Unicode-CLDR-39.md.
+// Component boundaries and redistribution: THIRD_PARTY_NOTICES.md.
+
 ///|
 // English timezone-name facts observed with Java 17.0.2 Locale.US and UTC.
 // Generated mappings are not counted as substantive production LOC.

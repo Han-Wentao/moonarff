@@ -77,6 +77,12 @@ jobs:
             exit 1
           }
       - run: moon update
+      - name: Bundled third-party license integrity
+        run: python scripts/check_licenses.py --self-test
+      - name: Inspect actual distribution ZIP notices
+        run: |
+          moon package --list --frozen
+          python -c "import pathlib,subprocess,sys; archives=list(pathlib.Path('_build/publish').glob('*.zip')); assert len(archives)==1, archives; subprocess.run([sys.executable,'scripts/check_licenses.py','--zip',str(archives[0]),'--self-test'],check=True)"
       - run: moon info && moon fmt --check
       - run: git diff --exit-code -- '*.mbti'
       - run: python -m pip install liac-arff==2.5.0

@@ -1,1 +1,4 @@
 * text=auto eol=lf
+
+# Preserve the complete historical upstream notice byte for byte.
+LICENSES/Unicode-CLDR-39.md -text
