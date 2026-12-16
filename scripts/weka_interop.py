@@ -90,6 +90,7 @@ def fixtures():
            "4.9E-324\n1.0000000000000004\n1.0000000000000002\n" +
            "2.2250738585072014E-308\n1.7976931348623157E308\n")
     yield "@relation strings\n@attribute s string\n@data\n{}\n{0 'later'}\n{}\n"
+    yield "@relation deferred\n@attribute bag relational\n@attribute s string\n@end bag\n@data\n{0 '{},{2}'},{3}\n{0 '{0 later}'}\n"
     yield "@relation relations\n@attribute r relational\n@attribute x numeric\n@end r\n@data\n{}\n{0 '1\\n'}\n{}\n"
     for i in range(20):
         yield ('@relation sparse\n@attribute n numeric\n@attribute d date "yyyy-MM-dd"\n'
@@ -164,6 +165,9 @@ fn main {
     }
     reader.finish(fn(row) { streamed.push(row) }) catch { _ => panic() }
     assert_true(same_rows(d.schema.attributes, streamed, d.rows)) catch { _ => panic() }
+    // Also exercise an immediate sparse relay before dictionary resolution.
+    let relay = @arff.write_sparse({schema: d.schema, rows: streamed}) catch { _ => panic() }
+    assert_eq(@arff.parse(relay) catch { _ => panic() }, d) catch { _ => panic() }
     println("@@SEM@@")
     println(Json::array([Json::string(d.schema.relation), attrs(d.schema.attributes), rows(d.rows)]).stringify())
     for sparse in [false, true] {
@@ -176,6 +180,8 @@ fn main {
       println("@@ARFF@@")
       println(result)
     }
+    println("@@ARFF@@")
+    println(relay)
     println("@@END@@")
   }
 }
@@ -214,7 +220,7 @@ def main():
             if item.is_dir(): shutil.copytree(item,target/item.name)
             else: shutil.copy2(item,target/item.name)
         driver=target/'weka_driver';driver.mkdir()
-        (driver/'moon.pkg').write_text('import { "Han-Wentao/moonarff" @arff, "moonbitlang/core/encoding/utf8", "moonbitlang/core/double" }\noptions("is-main": true)\n',encoding='utf-8')
+        (driver/'moon.pkg').write_text('import { "Han-Wentao/moonarff" @arff, "moonbitlang/core/encoding/utf8", "moonbitlang/core/double" }\npkgtype(kind: "executable")\n',encoding='utf-8')
         (driver/'main.mbt').write_text(DRIVER.replace('SOURCES',',\n'.join(json.dumps(s,ensure_ascii=False) for s in sources)),encoding='utf-8')
         result=subprocess.run([os.environ.get('MOON','moon'),'run','weka_driver','--target',os.environ.get('ORACLE_TARGET','js'),'--deny-warn'],cwd=target,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         if result.returncode: raise RuntimeError(result.stderr.decode('utf-8',errors='replace')+'\n'+result.stdout.decode('utf-8',errors='replace'))
@@ -224,15 +230,15 @@ def main():
         for i,(chunk,want) in enumerate(zip(chunks,expectations)):
             semantic,outputs=chunk.split('@@ARFF@@\n',1)
             assert json.loads(semantic, parse_constant=lambda value: value)==want,('MoonBit internal semantic mismatch',i,json.loads(semantic),want)
-            dense,sparse=outputs.split('@@ARFF@@\n',1)
-            sparse=sparse.split('@@END@@',1)[0]
+            dense,sparse,relay=outputs.split('@@END@@',1)[0].split('@@ARFF@@\n')
+            (exports/('%03d-relay.arff'%i)).write_text(relay,encoding='utf-8')
             (exports/('%03d-dense.arff'%i)).write_text(dense,encoding='utf-8')
             (exports/('%03d-sparse.arff'%i)).write_text(sparse,encoding='utf-8')
         checked=work/'checked'; java(exports,checked)
         for i,want in enumerate(expectations):
-            for kind in ['dense','sparse']:
+            for kind in ['dense','sparse','relay']:
                 got=json.loads((checked/('%03d-%s.json'%(i,kind))).read_text(encoding='utf-8'), parse_constant=lambda value: value)
                 assert got==want,('Weka output mismatch',i,kind,got,want)
-        print('PASS: Weka 3.8.6; %d independent fixtures + %d Weka-written inputs; %d dense/sparse exports; internal epoch/weights/nested semantics; UTF8 byte streaming; Weka full/incremental equality' % (len(cases),len(written),len(sources)*2))
+        print('PASS: Weka 3.8.6; %d independent fixtures + %d Weka-written inputs; %d dense/sparse exports + %d unresolved-stream relays; internal epoch/weights/nested semantics; UTF8 byte streaming; Weka full/incremental equality' % (len(cases),len(written),len(sources)*2,len(sources)))
 
 if __name__=='__main__': main()

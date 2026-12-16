@@ -54,7 +54,8 @@ pub(all) struct Dataset {
 fn resolve_dictionary_zero(
   attributes : Array[Attribute],
   rows : Array[Record],
-) -> Array[Record] {
+  budget : FormatBudget,
+) -> Array[Record] raise ArffError {
   let copied = rows.map(fn(row) {
     { values: row.values.copy(), weight: row.weight, }
   })
@@ -75,7 +76,7 @@ fn resolve_dictionary_zero(
             _ => lengths.push(-1)
           }
         }
-        let resolved = resolve_dictionary_zero(children, nested)
+        let resolved = resolve_dictionary_zero(children, nested, budget)
         let mut offset = 0
         for r in 0..<copied.length() {
           if lengths[r] >= 0 {
@@ -105,7 +106,10 @@ fn resolve_dictionary_zero(
           Some(value) =>
             for row in copied {
               if row.values[i] is DictionaryZero {
-                row.values[i] = value
+                // Resolved rows are mutable, not interchangeable dictionary handles.
+                // Count the entire extra subtree before allocating a private copy.
+                budget.reserve_default(value)
+                row.values[i] = copy_cell(value)
               }
             }
           None => ()
@@ -131,8 +135,8 @@ pub fn resolve_dictionary_defaults(
   // Validate the whole graph before traversing by schema index. Share the
   // recursive budgets so malformed or oversized caller-owned records fail as
   // ArffError instead of trapping, including nested relational records.
-  validate({ schema, rows, }, limits~)
-  resolve_dictionary_zero(schema.attributes, rows)
+  let budget = validated_budget({ schema, rows, }, limits)
+  resolve_dictionary_zero(schema.attributes, rows, budget)
 }
 
 ///|
@@ -232,6 +236,35 @@ fn FormatBudget::new(limits : Limits) -> FormatBudget {
 }
 
 ///|
+fn FormatBudget::charge_row(
+  self : FormatBudget,
+  width : Int32,
+) -> Unit raise ArffError {
+  if self.rows >= self.limits.max_rows ||
+    width > self.limits.max_cells - self.cells {
+    raise Limit("total nested row/cell budget")
+  }
+  self.rows += 1
+  self.cells += width
+}
+
+///|
+// A resolved default can itself contain expanded relational defaults.
+fn FormatBudget::reserve_default(
+  self : FormatBudget,
+  cell : Cell,
+) -> Unit raise ArffError {
+  if cell is Relation(rows) {
+    for row in rows {
+      self.charge_row(row.values.length())
+      for nested in row.values {
+        self.reserve_default(nested)
+      }
+    }
+  }
+}
+
+///|
 fn validate_attributes(
   attributes : Array[Attribute],
   budget : FormatBudget,
@@ -296,12 +329,7 @@ fn validate_row(
   if row.weight.is_nan() {
     raise Invalid("instance weight cannot be NaN")
   }
-  if budget.rows >= budget.limits.max_rows ||
-    attributes.length() > budget.limits.max_cells - budget.cells {
-    raise Limit("total nested row/cell budget")
-  }
-  budget.rows += 1
-  budget.cells += attributes.length()
+  budget.charge_row(attributes.length())
   for i, cell in row.values {
     match (attributes[i].kind, cell) {
       (_, Missing) => ()
@@ -341,11 +369,20 @@ pub fn validate(
   data : Dataset,
   limits~ : Limits = Limits::default(),
 ) -> Unit raise ArffError {
+  ignore(validated_budget(data, limits))
+}
+
+///|
+fn validated_budget(
+  data : Dataset,
+  limits : Limits,
+) -> FormatBudget raise ArffError {
   validate_schema(data.schema, limits~)
   let budget = FormatBudget::new(limits)
   for row in data.rows {
     validate_row(data.schema.attributes, row, budget, 0)
   }
+  budget
 }
 
 ///|

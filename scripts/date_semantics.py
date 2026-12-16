@@ -167,7 +167,7 @@ with tempfile.TemporaryDirectory(prefix='arff-probe-') as tmp:
         if item.is_dir():shutil.copytree(item,target/item.name)
         else:shutil.copy2(item,target/item.name)
     dr=target/'probe';dr.mkdir()
-    (dr/'moon.pkg').write_text('import { "Han-Wentao/moonarff" @arff }\noptions("is-main":true)\n')
+    (dr/'moon.pkg').write_text('import { "Han-Wentao/moonarff" @arff }\npkgtype(kind: "executable")\n')
     m='fn main {\n'
     for p,s in CASES:
         m+='try { println(@arff.parse_date('+json.dumps(s)+','+json.dumps(p)+').to_int64()) } catch { _ => println("ERROR") }\n'

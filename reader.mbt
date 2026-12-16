@@ -347,12 +347,7 @@ fn parse_record_tokens(
   if depth > 16 {
     raise Limit("relational nesting exceeds 16")
   }
-  if budget.rows >= budget.limits.max_rows ||
-    attributes.length() > budget.limits.max_cells - budget.cells {
-    raise Limit("total nested row/cell budget")
-  }
-  budget.rows += 1
-  budget.cells += attributes.length()
+  budget.charge_row(attributes.length())
   let tokens = input.copy()
   let n = tokens.length()
   let mut weight = 1.0
@@ -434,7 +429,10 @@ pub fn parse(
     rows.push(row)
   }
   let schema = reader.schema()
-  { schema, rows: resolve_dictionary_zero(schema.attributes, rows), }
+  {
+    schema,
+    rows: resolve_dictionary_zero(schema.attributes, rows, reader.budget),
+  }
 }
 
 ///|

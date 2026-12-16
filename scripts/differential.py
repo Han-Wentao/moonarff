@@ -52,7 +52,7 @@ def main():
                 shutil.copy2(item, target / item.name)
         example = target / 'oracle_driver'
         example.mkdir()
-        (example / 'moon.pkg').write_text('import { "Han-Wentao/moonarff" @arff }\noptions("is-main": true)\n', encoding='utf-8')
+        (example / 'moon.pkg').write_text('import { "Han-Wentao/moonarff" @arff }\npkgtype(kind: "executable")\n', encoding='utf-8')
         literals = ',\n'.join(json.dumps(source, ensure_ascii=False) for source, _ in cases)
         code = '''fn main {
   let sources = [SOURCES]

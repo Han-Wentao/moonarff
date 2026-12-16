@@ -275,3 +275,77 @@ test "stream resolves deferred sparse text defaults after the final dictionary v
   assert_eq(resolved, parse(source).rows)
   assert_true(streamed[0].values[0] is DictionaryZero)
 }
+
+///|
+test "stream syntax reports physical positions across byte chunks and CRLF" {
+  for
+    (source, expected) in [
+      ("@relation r\r\n'broken", (2, 1)),
+      ("@relation r\n@attribute s string\n@data\nok\n'broken", (5, 1)),
+      (
+        "@relation r\r\n@attribute s string\r\n@data\r\n% hi\r\n😀'x\r\n",
+        (5, 2),
+      ),
+    ] {
+    let full = try {
+      ignore(parse(source))
+      (0, 0)
+    } catch {
+      Syntax(line, column, _) => (line, column)
+      _ => (-1, -1)
+    }
+    assert_eq(full, expected)
+    let reader = StreamReader::new()
+    let streamed = try {
+      for byte in @utf8.encode(source) {
+        reader.feed_utf8([byte], fn(_) { () })
+      }
+      reader.finish(fn(_) { () })
+      (0, 0)
+    } catch {
+      Syntax(line, column, _) => (line, column)
+      _ => (-1, -1)
+    }
+    assert_eq(streamed, expected)
+  }
+}
+
+///|
+test "stream header at EOF consumes no synthetic newline budget" {
+  let header = "@relation r\n@attribute n numeric\n@data"
+  let limits = Limits::{ ..Limits::default(), max_input: header.length(), }
+  let reader = StreamReader::new(limits~)
+  reader.feed(header, fn(_) { () })
+  reader.finish(fn(_) { () })
+  assert_eq(reader.schema(), Some(read_schema(header, limits~)))
+  let extra = StreamReader::new(limits~)
+  assert_true(
+    try {
+      extra.feed(header + "\n", fn(_) { () })
+      false
+    } catch {
+      Limit(_) => true
+      _ => false
+    },
+  )
+}
+
+///|
+test "stream header budget includes both units of a split CRLF" {
+  let header = "@relation 😀\r\n@attribute n numeric\r\n@data\r\n"
+  for n in [header.length(), header.length() - 1, header.length() - 2] {
+    let limits = Limits::{ ..Limits::default(), max_input: n, }
+    let reader = StreamReader::new(limits~)
+    let accepted = try {
+      for byte in @utf8.encode(header + "1\r\n2\r\n") {
+        reader.feed_utf8([byte], fn(_) { () })
+      }
+      reader.finish(fn(_) { () })
+      true
+    } catch {
+      Limit(_) => false
+      _ => fail("unexpected error")
+    }
+    assert_eq(accepted, n == header.length())
+  }
+}

@@ -55,3 +55,9 @@ MoonCakes 重跑 arff、weka、parse_arff、loadarff、libsvm、attribute relati
 MoonCakes 重新执行 limit=100 的 arff、weka、parse_arff、loadarff、libsvm、attribute relation 查询。前三项仅返回本模块0.2.0，loadarff/libsvm无结果；attribute relation 返回16项，公开描述／包摘要涉及 OOXML、图形／ER、UI、GIR、文档及视觉等能力，未见 Weka ARFF 数据交换的直接候选。搜索结果、摘要和 JSON 响应保存在仓库外审计目录；保留前述 MoonFrame、pandas、moonsplit 的源码阅读边界，未重新逐文件审计所有邻居。
 
 本次扩展针对完整 Weka ARFF 兼容目标，补充英文日期名、年内日序与小时制，并修复文本字段边界及小时字段歧义；未以统计／特征操作替代格式缺口。兼容矩阵明确保留尚未完成的日期、字典状态及其他格式语义工作。记录范围内未识别出新增的成熟直接替代；搜索索引、结果上限及未读源码仍限制本结论。
+
+## 2026-12-15 复核
+
+GitHub 的 MoonBit 仓库检索 `arff` 仅命中本项目，`weka` 无结果；README 检索 `arff MoonBit` 另命中 QYF795/moonsting。MoonBit 代码检索 `parse_arff`、`loadarff`、`ArffLoader`、`@relation` 与 `@attribute` 组合未发现其他实现。MoonCakes 复查 arff、weka、parse_arff、loadarff 和 attribute relation，结合原有的表格处理项目比较，重点核对了新增近邻。
+
+[moonsting 的 arff_lite](https://github.com/QYF795/moonsting/blob/main/targets/arff_lite.mbt) 是模糊测试目标：提取关系名、属性数和行数等摘要，用插入注释前后不变等性质检查解析。它与本项目的语法识别有交集，但不提供类型化记录读写、关系与权重交换或增量输入输出。当前检索及已审阅源码范围内未发现成熟直接替代；索引覆盖和未读实现仍有限。

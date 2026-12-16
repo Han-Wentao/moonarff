@@ -91,7 +91,7 @@ public class ZoneOracle { public static void main(String[] a) throws Exception {
     for batch_start in range(0, len(CASES), 800):
         batch = CASES[batch_start:batch_start + 800]
         probe = project / 'zone_probe'; probe.mkdir(exist_ok=True)
-        (probe / 'moon.pkg').write_text('import { "Han-Wentao/moonarff" @arff }\noptions("is-main":true)\n', encoding='utf-8')
+        (probe / 'moon.pkg').write_text('import { "Han-Wentao/moonarff" @arff }\npkgtype(kind: "executable")\n', encoding='utf-8')
         lines = ['fn main {', 'let cases : Array[(String, String)] = [']
         lines.extend('(' + json.dumps(p) + ', ' + json.dumps(v, ensure_ascii=False) + '),' for p, v in batch)
         lines.extend([']', 'for (pattern, value) in cases {',

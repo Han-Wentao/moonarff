@@ -61,6 +61,7 @@ fn cell_text(
   value : Cell,
   attribute : Attribute,
   limits : Limits,
+  sparse~ : Bool = false,
 ) -> String raise ArffError {
   match value {
     Missing => "?"
@@ -80,7 +81,8 @@ fn cell_text(
         Relational(children) => {
           let out = BoundedText::new(limits.max_token)
           for row in rows {
-            write_row(children, row, false, out, limits)
+            // A child can have its own deferred dictionary index zero.
+            write_row(children, row, sparse, out, limits, nested=true)
           }
           quote_word(out.to_string())
         }
@@ -93,10 +95,14 @@ fn cell_text(
 fn write_row(
   attributes : Array[Attribute],
   row : Record,
-  sparse : Bool,
+  sparse_output : Bool,
   out : BoundedText,
   limits : Limits,
+  nested~ : Bool = false,
 ) -> Unit raise ArffError {
+  // Keep the existing dense representation of ordinary child records. Only
+  // switch a nested row to sparse if it must retain a dictionary omission.
+  let sparse = sparse_output && (!nested || row.values.contains(DictionaryZero))
   if sparse {
     out.write_char('{')
   }
@@ -117,7 +123,9 @@ fn write_row(
       if sparse {
         out.write_string(i.to_string() + " ")
       }
-      out.write_string(cell_text(cell, attributes[i], limits))
+      out.write_string(
+        cell_text(cell, attributes[i], limits, sparse=sparse_output),
+      )
       emitted = true
     }
   }
@@ -136,10 +144,10 @@ pub fn write(
   data : Dataset,
   limits~ : Limits = Limits::default(),
 ) -> String raise ArffError {
-  validate(data, limits~)
+  let budget = validated_budget(data, limits)
   let out = BoundedText::new(limits.max_input)
   write_header(data.schema, out)
-  let rows = resolve_dictionary_zero(data.schema.attributes, data.rows)
+  let rows = resolve_dictionary_zero(data.schema.attributes, data.rows, budget)
   for row in rows {
     write_row(data.schema.attributes, row, false, out, limits)
   }

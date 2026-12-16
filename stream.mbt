@@ -9,6 +9,7 @@ pub struct StreamReader {
   priv mut schema : Schema?
   priv mut line_number : Int32
   priv mut previous_cr : Bool
+  priv mut header_remaining : Int32?
   priv mut failed : Bool
   priv mut finished : Bool
   priv mut busy : Bool
@@ -30,6 +31,7 @@ pub fn StreamReader::new(
     schema: None,
     line_number: 1,
     previous_cr: false,
+    header_remaining: Some(limits.max_input),
     failed: false,
     finished: false,
     busy: false,
@@ -66,15 +68,20 @@ fn StreamReader::check_open(self : StreamReader) -> Unit raise ArffError {
 ///|
 fn StreamReader::emit_line(
   self : StreamReader,
+  terminated~ : Bool,
   emit : (Record) -> Unit raise ArffError,
 ) -> Unit raise ArffError {
   let text = self.line.to_string()
   self.line = BoundedText::new(self.limits.max_input)
+  // Lexical errors are raised before tokens are returned to the parser.
+  let scanner = Scanner::new(text, limits=self.limits)
+  scanner.line = self.line_number
   match self.schema {
     None => {
       self.header.write_string(text)
-      self.header.write_char('\n')
-      let scanner = Scanner::new(text, limits=self.limits)
+      if terminated {
+        self.header.write_char('\n')
+      }
       let first = scanner.next()
       if first.kind == Word && !first.quoted && keyword(first.text) == "@data" {
         let schema = read_schema(self.header.to_string(), limits=self.limits)
@@ -82,15 +89,10 @@ fn StreamReader::emit_line(
         self.header = BoundedText::new(self.limits.max_input)
       }
     }
-    Some(schema) => {
-      let scanner = Scanner::new(text, limits=self.limits)
+    Some(schema) =>
       if read_record_tokens(scanner, self.limits) is Some(tokens) {
-        let located = tokens.map(fn(t) {
-          Token::{ ..t, line: self.line_number, }
-        })
-        emit(parse_record_tokens(schema.attributes, located, self.budget, 0))
+        emit(parse_record_tokens(schema.attributes, tokens, self.budget, 0))
       }
-    }
   }
   self.line_number += 1
 }
@@ -101,13 +103,27 @@ fn StreamReader::accept(
   ch : Char,
   emit : (Record) -> Unit raise ArffError,
 ) -> Unit raise ArffError {
-  if ch == '\n' && self.previous_cr {
+  // Count the original header, not the normalized text used by read_schema.
+  // The LF of @data\r\n may arrive after @data\r already exposed the schema.
+  let continuation = ch == '\n' && self.previous_cr
+  if self.header_remaining is Some(left) {
+    let units = if ch.to_int() > 65535 { 2 } else { 1 }
+    if (self.schema is None || continuation) && units > left {
+      raise Limit("stream header input budget")
+    }
+    self.header_remaining = if self.schema is None {
+      Some(left - units)
+    } else {
+      None
+    }
+  }
+  if continuation {
     self.previous_cr = false
     return
   }
   self.previous_cr = ch == '\r'
   if ch == '\n' || ch == '\r' {
-    self.emit_line(emit)
+    self.emit_line(emit, terminated=true)
   } else {
     self.line.write_char(ch)
   }
@@ -220,7 +236,7 @@ pub fn StreamReader::finish(
     raise Invalid("truncated UTF-8 at EOF")
   }
   if self.line.used > 0 {
-    self.emit_line(emit)
+    self.emit_line(emit, terminated=false)
   }
   if self.schema is None {
     raise Invalid("incomplete header at EOF")

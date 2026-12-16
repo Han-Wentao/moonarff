@@ -1,10 +1,10 @@
 # Weka ARFF 格式兼容矩阵
 
-最终目标是完整兼容 Weka ARFF 格式，包括日期格式及其他必要语义。0.2.10 是当前发布版本，包含 0.2.6 对新增差分样本发现的年周、年内日序及月内周字段冲突修复；项目仍未达到全部格式兼容；固定 Locale.US / UTC 的 Java 17、Weka 3.8.6 独立探针覆盖 2901 组日期接受/拒绝及 epoch 行为；这不等同于全部 pattern、地区与时区历史的穷尽证明。下表的待补齐项属于该目标；数据变换、统计或测试数量不能替代它们。
+最终目标是完整兼容 Weka ARFF 格式，包括日期格式及其他必要语义。0.2.11 修复了流式词法定位、头部长度计量和稀疏关系默认值的可变别名与预算问题。项目仍未达到全部格式兼容。固定 Locale.US / UTC 的 Java 17、Weka 3.8.6 独立探针覆盖 2901 组日期接受/拒绝及 epoch 行为；这不等同于全部 pattern、地区与时区历史的穷尽证明。下表的待补齐项属于该目标；数据变换、统计或测试数量不能替代它们。
 
 ## 当前可复现范围
 
-| 语义 | 0.2.10 交付行为（含 0.2.6 日期修复） | 验证入口 |
+| 语义 | 0.2.11 交付行为（含 0.2.6 日期修复） | 验证入口 |
 | --- | --- | --- |
 | 模式、Numeric / Nominal / String、缺失值 | 读写声明类别域，区分字面量 `?` 与缺失 | 核心测试、LIAC-ARFF 差分、Weka 互操作 |
 | 密集／稀疏 | 支持省略的数值／类别／日期默认值；输出显式保留文本和关系 | 稀疏测试及 Weka 双向输出 |
@@ -25,14 +25,14 @@
 | 美式周序字段 `Y/w/u/W/F` | 已实现年周序 `Y/w/u` 与月内 `W/F` 字段；首周日开周，`Y/w` 首周含1天；1582-10 的 Gregorian cutover 月 `W/F` 按混合历法连续日期计算。对照已覆盖常规、跨年和 cutover 样本；2901组通用日期探针及31500组时区语义探针覆盖该切换月 W/F（含有/无 d、u）组合；更多年份边缘仍需独立覆盖 | Weka 3.8.6 年周跨年与常规 W/F 样本、非法第54周及无效月内序号拒绝；测试切换点有效日期、并按 Weka 行为处理其严格解析拒绝差异 |
 | Named-zone edge cases and non-English locales | English Locale.US display names use the matching Java 17.0.2/tzdb 2021e historical rules; region IDs and non-English localized names remain unsupported | Independent Java 17/Weka 3.8.6 oracle covers 618 accepted names and 31500 date/time/transition/repeated-field probes on JS and wasm-gc; broader formats/locales remain outside the verified matrix |
 | SimpleDateFormat repeated/conflicting fields | Weka 3.8.6 `DateAttributeInfo` calls `setLenient(false)`; strict invalid-date rejection matches the oracle. Java `DecimalFormat` Unicode decimal digits and signed-zero input are covered by fixed probes. Repeated fields and clock precedence are covered by fixed probes. | `scripts/date_semantics.py`；包含额外 Y/D/W/F 顺序与组合探针；该有限矩阵不代表穷尽。 |
-| 稀疏 String／Relational 省略值 | Weka 对省略值使用该属性字典索引0；`DictionaryZero` 显式保存延迟引用，全量解析会在后续字典值出现时回填；流式回调也保留即时状态，调用方可在结束后以 `resolve_dictionary_defaults(schema, rows)` 得到副本并完成回填。若属性全程没有显式字典值，引用维持未解析且写出明确报错 | 已有稀疏字符串与嵌套关系回归及 Weka 差分样本；已有首次省略、后置首值、嵌套关系和副本非突变回归；持续通过 Weka 3.8.6 的稀疏读写互操作 |
+| 稀疏 String／Relational 省略值 | Weka 对省略值使用该属性字典索引0；`DictionaryZero` 显式保存延迟引用，全量解析会在后续字典值出现时回填；流式回调也保留即时状态，调用方可在结束后以 `resolve_dictionary_defaults(schema, rows)` 得到副本并完成回填。每次展开关系值都会深复制所有子记录，并把新增行和单元格计入共享预算。若属性全程没有显式字典值，引用维持未解析。密集写出无法表示该引用，明确报错；稀疏写出保留省略项，含关系内部的子记录 | 已有稀疏字符串与嵌套关系回归及 Weka 差分样本；已有首次省略、后置首值、嵌套关系和副本非突变回归；持续通过 Weka 3.8.6 的稀疏读写互操作 |
 | Other lexical/numeric behavior | Weka-compatible numeric spellings and unknown quoted-token escapes are implemented; BOM-prefixed input is rejected by both Weka and this parser. Attribute weights are not ARFF text semantics. | Fixed Weka fixtures and `scripts/weka_interop.py`; do not generalize beyond verified cases. |
 
 仍需持续处理尚未覆盖的 locale、时区 ID、日期模式组合及其他格式差异；每项工作须同步模式验证、内存与流式接口、密集／稀疏写出、错误语义、文档及独立互操作样本。只有矩阵各项有可复现证据，才可宣称完成相应兼容能力。资源预算和严格输入策略仍需公开，并与格式本身的能力区分。
 
 ## 验证与来源
 
-`python scripts/weka_interop.py` 使用校验 SHA-256 的外部 Weka 3.8.6，比较190份合成原始输入、190份Weka写回输入、760份密集／稀疏输出；同时检查内部 epoch、权重、嵌套值和全量／增量一致性。该样本集覆盖表中当前能力，不能证明所有 Weka 文件或全部日期模式兼容。`python scripts/differential.py` 保留 LIAC-ARFF 支持子集的独立对照。参考实现分别安装，不进入生产包。
+`python scripts/weka_interop.py` 使用校验 SHA-256 的外部 Weka 3.8.6，比较 191 份合成原始输入、191 份 Weka 写回输入、764 份密集／稀疏输出，以及 382 份流式记录回填前的稀疏转写；同时检查内部 epoch、权重、嵌套值和全量／增量一致性。该样本集覆盖表中当前能力，不能证明所有 Weka 文件或全部日期模式兼容。`python scripts/differential.py` 保留 LIAC-ARFF 支持子集的独立对照。参考实现分别安装，不进入生产包。
 
 行为依据为 [Weka ARFF 说明](https://waikato.github.io/weka-wiki/formats_and_processing/arff_stable/) 和 [Java 17 SimpleDateFormat](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/text/SimpleDateFormat.html)。机器学习训练、DataFrame 查询、Java 对象序列化不属于 ARFF 文本格式兼容目标。
 
