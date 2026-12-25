@@ -70,7 +70,9 @@ fn Scanner::take(self : Scanner) -> Char {
 
 ///|
 fn horizontal(c : Char) -> Bool {
-  c == ' ' || c == '\t' || c == '\u{000C}'
+  // Weka's tokenizer separates ASCII 0..32 outside quotes. Keep line
+  // terminators for record boundaries and physical line accounting.
+  c.to_int() <= 32 && c != '\r' && c != '\n'
 }
 
 ///|

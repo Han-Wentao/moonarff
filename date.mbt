@@ -1078,6 +1078,8 @@ fn date_format_at(
   value : Double,
   parts : Array[DatePart],
   zone : Int32,
+  zone_name~ : String = "",
+  full_year~ : Bool = false,
 ) -> String raise ArffError {
   let value = value + zone.to_double() * 60000.0
   if !finite(value) ||
@@ -1114,8 +1116,14 @@ fn date_format_at(
         match c {
           'X' => out.write_string(date_format_zone(zone, c, n))
           'G' => out.write_string(if y <= 0 { "BC" } else { "AD" })
-          'z' => out.write_string(date_format_zone(zone, c, n))
-          'Z' => out.write_string(date_format_zone(zone, c, n))
+          'z' | 'Z' =>
+            out.write_string(
+              if zone_name == "" {
+                date_format_zone(zone, c, n)
+              } else {
+                zone_name
+              },
+            )
           'E' => out.write_string(weekday_names(n <= 3)[weekday_index(days)])
           'M' | 'L' if n >= 3 => out.write_string(month_names(n == 3)[m - 1])
           'a' => out.write_string(if rest / 3600000 < 12 { "AM" } else { "PM" })
@@ -1124,7 +1132,7 @@ fn date_format_at(
             let v = match c {
               'y' => {
                 let year_of_era = if y <= 0 { 1 - y } else { y }
-                if n == 2 {
+                if n == 2 && !full_year {
                   year_of_era % 100
                 } else {
                   year_of_era
@@ -1133,7 +1141,7 @@ fn date_format_at(
               'Y' => {
                 let (wy, _) = week_year_and_number(days)
                 let year_of_era = if wy <= 0 { 1 - wy } else { wy }
-                if n == 2 {
+                if n == 2 && !full_year {
                   year_of_era % 100
                 } else {
                   year_of_era
@@ -1164,7 +1172,14 @@ fn date_format_at(
               'S' => rest % 1000
               _ => 0
             }
-            out.write_string(padded_date(v, n))
+            // Exactly two digits trigger the rolling century window even
+            // under y. Pad small literal years so 0023 cannot become 2023.
+            let width = if full_year && (c == 'y' || c == 'Y') && n <= 2 {
+              4
+            } else {
+              n
+            }
+            out.write_string(padded_date(v, width))
           }
         }
     }
@@ -1175,39 +1190,107 @@ fn date_format_at(
 ///|
 pub fn format_date(value : Double, pattern : String) -> String raise ArffError {
   let parts = date_parts(pattern)
-  let utc = date_format_at(value, parts, 0)
-  if (try parse_date(utc, pattern) == value catch {
-      _ => false
-    }) {
-    return utc
-  }
   let mut has_zone = false
+  let mut has_named_zone = false
+  let mut short_year = false
+  let mut has_millis = false
   let mut quantum = 86400000
   for part in parts {
-    if part is Field(c, _) {
+    if part is Field(c, n) {
       match c {
-        'z' | 'Z' | 'X' => has_zone = true
+        'z' | 'Z' => {
+          has_zone = true
+          has_named_zone = true
+        }
+        'X' => has_zone = true
+        'y' | 'Y' => if n <= 2 { short_year = true }
+        'a' => if quantum > 43200000 { quantum = 43200000 }
         'H' | 'h' | 'K' | 'k' => if quantum > 3600000 { quantum = 3600000 }
         'm' => if quantum > 60000 { quantum = 60000 }
         's' => if quantum > 1000 { quantum = 1000 }
-        'S' => quantum = 1
+        'S' => has_millis = true
         _ => ()
       }
     }
   }
-  if has_zone {
+  let pivot = date_century_start()
+  // Each representation, including the long-year fallback, must reparse
+  // to exactly the same instant. In particular yyMMdd cannot be widened.
+  fn candidate(wall : Double, offset : Int32, name : String) -> String? {
+    for i in 0..<(if short_year { 2 } else { 1 }) {
+      let text = date_format_at(
+        wall,
+        parts,
+        offset,
+        zone_name=name,
+        full_year=i == 1,
+      ) catch {
+        _ => continue
+      }
+      if (try parse_date_window(text, pattern, pivot) == value catch {
+          _ => false
+        }) {
+        return Some(text)
+      }
+    }
+    None
+  }
+  if candidate(value, 0, "") is Some(text) {
+    return text
+  }
+  // S supplies the fraction independently of s. In HH:mm.SSS the
+  // seconds still have to be zero in local time. Floor, not truncate,
+  // because historical timestamps before 1970 have negative epochs.
+  let aligned = if has_millis {
+    @double.floor(value / 1000.0) * 1000.0
+  } else {
+    value
+  }
+  if has_zone && (quantum < 60000 || aligned % 60000.0 == 0.0) {
     // A date-only z/Z/X pattern may represent local midnight, not UTC midnight.
     // Try the smallest fixed offset that preserves every supplied millisecond.
     for magnitude = 1; magnitude <= 1439; magnitude = magnitude + 1 {
       for zone in [magnitude, -magnitude] {
-        let shifted = value + zone.to_double() * 60000.0
+        let shifted = aligned + zone.to_double() * 60000.0
         if shifted % quantum.to_double() != 0.0 {
           continue
         }
-        let text = date_format_at(value, parts, zone) catch { _ => continue }
-        if (try parse_date(text, pattern) == value catch {
-            _ => false
-          }) {
+        if candidate(value, zone, "") is Some(text) {
+          return text
+        }
+      }
+    }
+  }
+  // Historical raw offsets can include seconds (e.g. Shanghai +08:05:43).
+  // Neither UTC nor a numeric offset can encode such a local midnight.
+  // Try the existing English standard/daylight names with their actual
+  // historical wall times. Never round the epoch or emit a name for X.
+  if has_named_zone && aligned % 1000.0 == 0.0 {
+    for index, (initial, start, count) in date_zone_utc_meta {
+      let (raw, dst) = date_zone_lookup(
+        value, initial, start, count, date_zone_utc_events,
+      )
+      let saving = date_zone_rule_meta[index].1
+      // Some long labels resolve to a different zone (Honolulu rather
+      // than Adak), while the abbreviation can identify it unambiguously.
+      for column in [0, 2, 1, 3] {
+        let extra = if column < 2 {
+          if (date_zone_auto_masks[index] & (1 << (column + 1))) != 0 {
+            dst
+          } else {
+            0
+          }
+        } else if saving == 0 {
+          dst
+        } else {
+          saving
+        }
+        let shift = (raw + extra).to_double() * 1000.0
+        if (aligned + shift) % quantum.to_double() != 0.0 {
+          continue
+        }
+        if candidate(value + shift, 0, date_zone_rule_names[index][column])
+          is Some(text) {
           return text
         }
       }

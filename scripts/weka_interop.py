@@ -21,6 +21,24 @@ def quote(s):
     return "'" + s.replace('\\', '\\\\').replace("'", "\\'").replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') + "'"
 
 def fixtures():
+    # Previously these inputs either changed missingness or parsed correctly
+    # but failed validation, streaming export or lossless date reconstruction.
+    for blank in ('\x00', '\x0b', '\x1f'):
+        yield ("@relation blanks\r\n@attribute s string\r\n@attribute n numeric\r\n@data\r\n"
+               + "?" + blank + "7{2.5}\r\n" + quote('?' + blank) + ",8\r\n")
+    yield "@relation weights\n@attribute x numeric\n@data\n7{2.5}\n{0 7}{2.5}\n{}{2.5}\n?{-1}\n"
+    for field in ('y', 'yy'):
+        yield ("@relation short\n@attribute d date '" + field + "-MM-dd'\n@data\n"
+               "0023-01-01\n1923-01-01\n2023-01-01\n2123-01-01\n")
+    for field in ('z', 'Z'):
+        yield ("@relation historic\n@attribute d date 'yyyy-MM-dd " + field + "'\n@data\n"
+               "'1900-02-01 China Standard Time'\n'1900-02-01 CST'\n'1900-02-01 CET'\n"
+               "'1900-03-12 HAST'\n'1900-03-12 HADT'\n'1900-03-12 WIT'\n"
+               "'1900-02-01 India Standard Time'\n'1900-02-01 Singapore Standard Time'\n")
+        yield ("@relation combined\n@attribute d date 'yy-MM-dd HH:mm " + field + "'\n@data\n"
+               "'1900-02-01 12:34 China Standard Time'\n'2024-02-01 12:34 CST'\n")
+        yield ("@relation fraction\n@attribute d date 'yyyy-MM-dd HH:mm.SSS " + field + "'\n@data\n"
+               "'1900-02-01 12:34.123 China Standard Time'\n'1900-02-01 12:34.987 HAST'\n")
     # Header weights, read-order-dependent zone aliases and token boundaries.
     yield "@relation r\n@attribute d date \"yyyy-MM-dd HH:mm z\"\n@data\n'2020-01-01 00:00 China Standard Time'\n'2020-01-01 00:00 CST'\n"
     yield "@relation r\n@attribute d date \"yyyy-MM-dd z\"\n@data\n'2024-01-01 China Standard Time'\n'2024-01-01 CST'\n"

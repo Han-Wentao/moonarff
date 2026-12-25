@@ -356,14 +356,14 @@ fn read_record_tokens(
     }
     // In a sparse row only complete index/value pairs can be separated.
     let last = tokens[tokens.length() - 1].kind
-    if scanner.leading_space &&
+    // A brace already delimits a weight, including 7{2} and {0 7}{2}.
+    let weight_start = token.kind == Open && (last == Word || last == Close)
+    if weight_start ||
       (
-        (
-          last == Word &&
-          token.kind == Word &&
-          (first.kind != Open || tokens.length() % 3 == 0)
-        ) ||
-        (token.kind == Open && (last == Word || last == Close))
+        scanner.leading_space &&
+        last == Word &&
+        token.kind == Word &&
+        (first.kind != Open || tokens.length() % 3 == 0)
       ) {
       tokens.push({ ..token, kind: Comma, text: "", quoted: false, })
     }
