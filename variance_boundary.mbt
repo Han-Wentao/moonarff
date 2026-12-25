@@ -35,11 +35,13 @@ fn boundary_variance(
   // In the top binade a binary64 ULP is 2^971, i.e. 2^(2148+971)
   // squared input units. Round once to nearest, ties to even.
   let unit = (n * @bigint.BigInt::from_int(count - 1)) << 3119
-  let (q, remainder) = numerator.div_rem(unit)
+  // RC1 has exact integer division but no combined div_rem operation.
+  let q = numerator / unit
   if q.bit_length() > 53 {
     raise Invalid("sample variance overflow")
   }
   let mut significand = q.to_uint64()
+  let remainder = numerator - q * unit
   let twice = remainder + remainder
   if twice > unit || (twice == unit && (significand & 1UL) == 1UL) {
     significand += 1UL

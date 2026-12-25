@@ -165,3 +165,27 @@ test "date summaries preserve millisecond spread and ignore instance weights" {
   assert_eq(profile(parse(write(data))), expected)
   assert_eq(profile(parse(write_sparse(data))), expected)
 }
+
+///|
+test "variance near overflow rounds both sides of a half ULP" {
+  // For [-x, 0, x] the sample variance is exactly x^2. The input is
+  // (2^53 - k) * 2^459, so the fractional ULP is k^2 / 2^53.
+  for
+    (k, expected) in [
+      (1UL, 0x7feffffffffffffeUL),
+      (78000000UL, 0x7feffffff6b3a101UL),
+    ] {
+    let x = (0x5ff0000000000000UL - k).reinterpret_as_double()
+    let data = parse(
+      "@relation r\n@attribute x numeric\n@data\n-" +
+      x.to_string() +
+      "\n0\n" +
+      x.to_string(),
+    )
+    match profile(data).columns[0] {
+      NumericProfile(s) =>
+        assert_eq(s.sample_variance.unwrap().reinterpret_as_uint64(), expected)
+      _ => fail("numeric summary")
+    }
+  }
+}

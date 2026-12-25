@@ -349,3 +349,66 @@ test "stream header budget includes both units of a split CRLF" {
     assert_eq(accepted, n == header.length())
   }
 }
+
+///|
+test "over-budget CRLF never publishes header metadata" {
+  let head = "@relation r\r\n@attribute n numeric {3}\r\n@data\r"
+  for bytes in [false, true] {
+    for delta in [-1, 0, 1] {
+      let weights = AttributeWeights::new()
+      let limits = Limits::{
+        ..Limits::default(),
+        max_input: head.length() + delta,
+      }
+      let reader = StreamReader::new(weights~, limits~)
+      let ok = try {
+        if bytes {
+          for b in @utf8.encode(head + "\n") {
+            reader.feed_utf8([b], fn(_) { () })
+          }
+        } else {
+          reader.feed(head + "\n", fn(_) { () })
+        }
+        reader.finish(fn(_) { () })
+        true
+      } catch {
+        Limit(_) => false
+        _ => fail("expected header limit")
+      }
+      assert_eq(ok, delta == 1)
+      if ok {
+        assert_eq(weights.by_name["n"], 3.0)
+      } else {
+        assert_true(weights.by_name.is_empty() && weights.children.is_empty())
+        assert_true(reader.schema() is None)
+      }
+    }
+  }
+}
+
+///|
+test "exact CR header commits on EOF or first data character and survives row errors" {
+  let head = "@relation r\r@attribute n numeric {3}\r@data\r"
+  for tail in ["", "1\r", "bad\r"] {
+    let weights = AttributeWeights::new()
+    let reader = StreamReader::new(weights~, limits=Limits::{
+      ..Limits::default(),
+      max_input: head.length(),
+    })
+    let rows = []
+    reader.feed(head, fn(row) { rows.push(row) })
+    assert_true(reader.schema() is None && weights.by_name.is_empty())
+    let ok = try {
+      reader.feed(tail, fn(row) { rows.push(row) })
+      reader.finish(fn(row) { rows.push(row) })
+      true
+    } catch {
+      Invalid(_) => false
+      _ => fail("unexpected row error")
+    }
+    assert_eq(ok, tail != "bad\r")
+    assert_eq(rows.length(), if tail == "1\r" { 1 } else { 0 })
+    assert_true(reader.schema() is Some(_))
+    assert_eq(weights.by_name["n"], 3.0)
+  }
+}

@@ -10,6 +10,7 @@ struct StreamReader {
   mut schema : Schema?
   mut line_number : Int32
   mut previous_cr : Bool
+  mut pending_header_cr : Bool
   mut quote : Char?
   mut escaping : Bool
   mut comment : Bool
@@ -38,6 +39,7 @@ pub fn StreamReader::new(
     schema: None,
     line_number: 1,
     previous_cr: false,
+    pending_header_cr: false,
     quote: None,
     escaping: false,
     comment: false,
@@ -131,7 +133,15 @@ fn StreamReader::accept(
   emit : (Record) -> Unit raise ArffError,
 ) -> Unit raise ArffError {
   // Count the original header, not the normalized text used by read_schema.
-  // The LF of @data\r\n may arrive after @data\r already exposed the schema.
+  // A CR using the last budget unit is ambiguous until the next character
+  // or EOF. Never publish a schema/weight tree for an over-budget CRLF.
+  if self.pending_header_cr {
+    if ch == '\n' {
+      raise Limit("stream header input budget")
+    }
+    self.pending_header_cr = false
+    self.emit_line(emit, terminated=true)
+  }
   let continuation = ch == '\n' && self.previous_cr
   if self.header_remaining is Some(left) {
     let units = if ch.to_int() > 65535 { 2 } else { 1 }
@@ -152,6 +162,10 @@ fn StreamReader::accept(
   // Only a backslash *inside* a quote can escape one physical newline.
   if ch == '\n' || ch == '\r' {
     if !self.escaping {
+      if ch == '\r' && self.schema is None && self.header_remaining == Some(0) {
+        self.pending_header_cr = true
+        return
+      }
       self.previous_cr = ch == '\r'
       self.emit_line(emit, terminated=true)
       return
@@ -286,7 +300,10 @@ pub fn StreamReader::finish(
   if self.utf8_need != 0 {
     raise Invalid("truncated UTF-8 at EOF")
   }
-  if self.line.used > 0 {
+  if self.pending_header_cr {
+    self.pending_header_cr = false
+    self.emit_line(emit, terminated=true)
+  } else if self.line.used > 0 {
     self.emit_line(emit, terminated=false)
   }
   if self.schema is None {

@@ -1,10 +1,10 @@
 # Weka ARFF 格式兼容矩阵
 
-最终目标是完整兼容 Weka ARFF 格式，包括日期格式及其他必要语义。0.2.14 修复控制空白、紧邻末值的实例权重、历史秒级时差和短年模式下的无损写回。项目仍未达到全部格式兼容。固定 Locale.US / UTC 的 Java 17、Weka 3.8.6 独立探针覆盖 2901 组日期接受/拒绝及 epoch 行为；这不等同于全部 pattern、地区与时区历史的穷尽证明。下表的待补齐项属于该目标；数据变换、统计或测试数量不能替代它们。
+最终目标是完整兼容 Weka ARFF 格式，包括日期格式及其他必要语义。0.2.15 修复长十进制数与权重溢出时的误读，以及流式 CRLF 头部超限时提前提交元数据的问题。项目仍未达到全部格式兼容。固定 Locale.US / UTC 的 Java 17、Weka 3.8.6 独立探针覆盖 2901 组日期接受/拒绝及 epoch 行为；这不等同于全部 pattern、地区与时区历史的穷尽证明。下表的待补齐项属于该目标；数据变换、统计或测试数量不能替代它们。
 
 ## 当前可复现范围
 
-| 语义 | 0.2.14 交付行为（含 0.2.6 日期修复） | 验证入口 |
+| 语义 | 0.2.15 交付行为（含 0.2.6 日期修复） | 验证入口 |
 | --- | --- | --- |
 | 模式、Numeric / Nominal / String、缺失值 | 读写声明类别域，区分字面量 `?` 与缺失 | 核心测试、LIAC-ARFF 差分、Weka 互操作 |
 | 分隔与转义 | 密集列、稀疏项、类别域和权重支持逗号或水平空白（引号外 ASCII 0–32，CR/LF 除外），行末权重可紧邻末值，拒绝冗余逗号；未引用反斜杠保留字面值。引用反斜杠可转义单个 LF 或 CR，不接受实际 CRLF 续行及裸换行；拒绝超过声明列数的数据 | exchange_wbtest、按相同原始字节输入 Weka 与 MoonARFF 的对照 |
@@ -36,7 +36,7 @@
 
 ## 验证与来源
 
-`python scripts/weka_interop.py` 使用校验 SHA-256 的外部 Weka 3.8.6，比较 244 份合成原始输入、244 份 Weka 写回输入、976 份密集／稀疏输出，以及 488 份流式记录回填前的稀疏转写；同时检查内部 epoch、权重、嵌套值和全量／增量一致性。该样本集覆盖表中当前能力，不能证明所有 Weka 文件或全部日期模式兼容。`python scripts/differential.py` 保留 LIAC-ARFF 支持子集的独立对照。参考实现分别安装，不进入生产包。
+`python scripts/weka_interop.py` 使用校验 SHA-256 的外部 Weka 3.8.6，比较 245 份合成原始输入、245 份 Weka 写回输入、980 份密集／稀疏输出，以及 490 份流式记录回填前的稀疏转写；同时检查内部 epoch、权重、嵌套值和全量／增量一致性。该样本集覆盖表中当前能力，不能证明所有 Weka 文件或全部日期模式兼容。`python scripts/differential.py` 保留 LIAC-ARFF 支持子集的独立对照。参考实现分别安装，不进入生产包。
 
 行为依据为 [Weka ARFF 说明](https://waikato.github.io/weka-wiki/formats_and_processing/arff_stable/) 和 [Java 17 SimpleDateFormat](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/text/SimpleDateFormat.html)。机器学习训练、DataFrame 查询、Java 对象序列化不属于 ARFF 文本格式兼容目标。
 

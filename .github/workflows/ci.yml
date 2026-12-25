@@ -95,3 +95,34 @@ jobs:
       - run: python scripts/date_zone_semantics.py
       - run: ORACLE_TARGET=wasm-gc python scripts/date_zone_semantics.py
       - run: git diff --exit-code
+  minimum-compiler:
+    runs-on: ubuntu-latest
+    env:
+      MOONBIT_INSTALL_VERSION: "1.0.0-rc1+3c0520448"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned official MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh -o /tmp/moon-install.sh
+          bash /tmp/moon-install.sh
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Verify pinned compiler version
+        shell: bash
+        run: |
+          moon version --all
+          actual="$(moonc -v)"
+          [[ "$actual" == "v${MOONBIT_INSTALL_VERSION} ("* ]] || {
+            echo "Unexpected compiler: $actual" >&2
+            exit 1
+          }
+      - run: moon check --target all --deny-warn
+      - run: moon test --target js --deny-warn
+      - run: python scripts/statistics_oracle.py
+        env:
+          ORACLE_TARGET: js

@@ -9,11 +9,10 @@ fn numeric_text(text : String) -> String {
   while end > start && text[end - 1] <= 32 {
     end -= 1
   }
-  let builder = StringBuilder()
-  for i in start..<end {
-    builder.write_char(text[i].unsafe_to_char())
+  if start == 0 && end == text.length() {
+    return text
   }
-  builder.to_string()
+  text[start:end].to_owned()
 }
 
 ///|
@@ -169,7 +168,7 @@ fn decimal(text : String) -> Double raise ArffError {
     raise Invalid("numeric cell requires a value")
   }
   if trimmed == "NaN" || trimmed == "+NaN" || trimmed == "-NaN" {
-    return @string.parse_double("NaN") catch { _ => 0.0 }
+    return @double.not_a_number
   }
   if trimmed == "Infinity" || trimmed == "+Infinity" {
     return @double.infinity
@@ -187,11 +186,7 @@ fn decimal(text : String) -> Double raise ArffError {
   if end == 0 {
     raise Invalid("numeric suffix without a value")
   }
-  let builder = StringBuilder()
-  for i in 0..<end {
-    builder.write_char(trimmed[i].unsafe_to_char())
-  }
-  let body = builder.to_string()
+  let body = if n == end { trimmed } else { trimmed[:end].to_owned() }
   let sign_offset = if body[0] == 43 || body[0] == 45 { 1 } else { 0 }
   let is_hex = body.length() >= sign_offset + 2 &&
     body[sign_offset] == 48 &&
@@ -199,74 +194,107 @@ fn decimal(text : String) -> Double raise ArffError {
   if is_hex {
     return parse_hex_double(body)
   }
-  let mut i = if body[0] == 43 || body[0] == 45 { 1 } else { 0 }
+  let mut i = sign_offset
   let mut digits = 0
-  while i < body.length() && body[i] >= 48 && body[i] <= 57 {
-    i += 1
-    digits += 1
-  }
-  if i < body.length() && body[i] == 46 {
-    i += 1
-    while i < body.length() && body[i] >= 48 && body[i] <= 57 {
-      i += 1
+  let mut point = -1
+  let mut first = -1
+  while i < end {
+    let c = body[i]
+    if c >= '0' && c <= '9' {
+      if first < 0 && c != '0' {
+        first = digits
+      }
       digits += 1
+    } else if c == '.' && point < 0 {
+      point = digits
+    } else {
+      break
     }
+    i += 1
   }
   if digits == 0 {
     raise Invalid("numeric cell requires decimal digits")
   }
-  if i < body.length() && (body[i] == 69 || body[i] == 101) {
+  let coefficient_end = i
+  let mut exponent = 0
+  if i < end && (body[i] == 'e' || body[i] == 'E') {
     i += 1
-    if i < body.length() && (body[i] == 43 || body[i] == 45) {
+    let negative_exp = i < end && body[i] == '-'
+    if negative_exp || (i < end && body[i] == '+') {
       i += 1
     }
     let exponent_start = i
-    while i < body.length() && body[i] >= 48 && body[i] <= 57 {
+    while i < end && body[i] >= '0' && body[i] <= '9' {
+      // Larger than any allowed token, even after cancelling leading zeroes.
+      if exponent < 100000000 {
+        exponent = exponent * 10 + (body[i].to_int() - 48)
+      }
       i += 1
     }
     if i == exponent_start {
       raise Invalid("numeric exponent requires digits")
     }
+    if negative_exp {
+      exponent = -exponent
+    }
   }
-  if i != body.length() {
+  if i != end {
     raise Invalid("invalid numeric value")
   }
-  let value = @string.parse_double(body) catch {
-    _ => {
-      let mut exponent_at = body.length()
-      for index in 0..<body.length() {
-        if body[index] == 101 || body[index] == 69 {
-          exponent_at = index
+  let negative = body[0] == '-'
+  let power = exponent + (if point < 0 { digits } else { point }) - first - 1
+  if first < 0 || power < -324 {
+    return if negative { -0.0 } else { 0.0 }
+  }
+  if power > 308 {
+    return if negative { @double.neg_infinity } else { @double.infinity }
+  }
+  // Keep exponents passed to the core parser small even for enormous,
+  // mutually cancelling coefficients and exponents. A binary64 midpoint
+  // has at most 768 significant decimal digits; a sticky digit beyond that
+  // distinguishes an exact tie from a nonzero tail without double rounding.
+  let canonical = if end > 800 {
+    let out = StringBuilder()
+    if negative {
+      out.write_char('-')
+    }
+    let mut retained = 0
+    for j in sign_offset..<coefficient_end {
+      let c = body[j]
+      if c == '.' || (retained == 0 && c == '0') {
+        continue
+      }
+      if retained == 799 {
+        if c != '0' {
+          out.write_char('1')
+          retained += 1
           break
         }
+      } else {
+        out.write_char(c.unsafe_to_char())
+        retained += 1
       }
-      if exponent_at == body.length() {
+    }
+    out.write_char('e')
+    out.write_string((power - retained + 1).to_string())
+    out.to_string()
+  } else {
+    body
+  }
+  let value = @string.parse_double(canonical) catch {
+    _ => {
+      // Only the top decade can round out of range after the checks above.
+      if power != 308 {
         raise Invalid("invalid numeric value")
       }
-      let mut exponent_negative = false
-      let mut exponent_start = exponent_at + 1
-      if exponent_start < body.length() &&
-        (body[exponent_start] == 43 || body[exponent_start] == 45) {
-        exponent_negative = body[exponent_start] == 45
-        exponent_start += 1
-      }
-      ignore(exponent_start)
-      let mut mantissa_nonzero = false
-      for index in 0..<exponent_at {
-        if body[index] >= 49 && body[index] <= 57 {
-          mantissa_nonzero = true
-        }
-      }
-      if !mantissa_nonzero || exponent_negative {
-        0.0
-      } else if body[0] == 45 {
+      if negative {
         @double.neg_infinity
       } else {
         @double.infinity
       }
     }
   }
-  if value == 0.0 && body[0] == 45 {
+  if value == 0.0 && negative {
     -0.0
   } else {
     value

@@ -151,6 +151,12 @@ def fixtures():
            '0x1.fffffffffffffp1023\n0x1p1024\n-0x1p1024\n0x0p1024\n' +
            '0x1p-1074\n0x1p-1075\n0x1.00000000000008p0\n' +
            '0x1.00000000000018p0\n0x1.0000000000000800001p0\n')
+    big = '9' * 309
+    tiny = '0.' + '0' * 65535 + '1'
+    yield ('@relation decimal_magnitude\n@attribute n numeric {' + big + '9e-1}\n@data\n'
+           + big + '\n' + big + 'e-0\n-' + big + '9e-1D\n{0 ' + big + '9e-1},{' + big + '}\n'
+           + big + 'e-1\n-1e-999\n1.7976931348623159e308\n'
+           + tiny + 'e65536\n' + tiny + 'e655360\n')
     yield ("@relation decimal_edges\n@attribute n numeric\n@data\n" +
            "4.9E-324\n1.0000000000000004\n1.0000000000000002\n" +
            "2.2250738585072014E-308\n1.7976931348623157E308\n")
@@ -294,7 +300,11 @@ def main():
             else: shutil.copy2(item,target/item.name)
         driver=target/'weka_driver';driver.mkdir()
         (driver/'moon.pkg').write_text('import { "Han-Wentao/moonarff" @arff, "moonbitlang/core/encoding/utf8", "moonbitlang/core/double" }\npkgtype(kind: "executable")\n',encoding='utf-8')
-        (driver/'main.mbt').write_text(DRIVER.replace('SOURCES',',\n'.join(json.dumps(s,ensure_ascii=False) for s in sources)),encoding='utf-8')
+        # Preserve large tokens without exceeding the compiler's source-column limit.
+        def literal(s):
+            return ' +\n'.join(json.dumps(s[i:i+4096], ensure_ascii=False)
+                               for i in range(0, len(s), 4096)) or '""'
+        (driver/'main.mbt').write_text(DRIVER.replace('SOURCES',',\n'.join(map(literal,sources))),encoding='utf-8')
         result=subprocess.run([os.environ.get('MOON','moon'),'run','weka_driver','--target',os.environ.get('ORACLE_TARGET','js'),'--deny-warn'],cwd=target,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         if result.returncode: raise RuntimeError(result.stderr.decode('utf-8',errors='replace')+'\n'+result.stdout.decode('utf-8',errors='replace'))
         chunks=result.stdout.decode('utf-8').split('@@SEM@@\n')[1:]

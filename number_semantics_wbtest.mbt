@@ -41,3 +41,88 @@ test "hexadecimal IEEE-754 boundary rounding preserves all bits" {
     }
   }
 }
+
+///|
+test "decimal overflow depends on magnitude, not exponent spelling" {
+  let big = String::make(309, '9')
+  for
+    text in [
+      big,
+      big + "e-0",
+      big + "9E-1",
+      "+" + big + "9e-1D",
+      "1.7976931348623159e308",
+    ] {
+    assert_eq(decimal(text), @double.infinity)
+  }
+  assert_eq(decimal("-" + big + "9e-1f"), @double.neg_infinity)
+  assert_eq(decimal(big + "e-1").reinterpret_as_uint64(), 0x7fe1ccf385ebc8a0UL)
+  assert_eq(
+    decimal("1.7976931348623157e308").reinterpret_as_uint64(),
+    0x7fefffffffffffffUL,
+  )
+  assert_eq(decimal("-1e-999").reinterpret_as_uint64(), 0x8000000000000000UL)
+  assert_eq(decimal("-0e999999").reinterpret_as_uint64(), 0x8000000000000000UL)
+}
+
+///|
+test "long mantissas cancel exponents and preserve halfway rounding" {
+  let fractional = "0." + String::make(65535, '0') + "1"
+  assert_eq(decimal(fractional + "e65536"), 1.0)
+  assert_eq(decimal(fractional + "e655360"), @double.infinity)
+  assert_eq(decimal("-" + fractional + "e655360"), @double.neg_infinity)
+  let padding = String::make(800000, '0')
+  assert_eq(decimal("0." + padding + "1e800001"), 1.0)
+  assert_eq(decimal("1" + padding + "e-800000"), 1.0)
+  let half = "1.00000000000000011102230246251565404236316680908203125"
+  assert_eq(decimal(half + padding), 1.0)
+  assert_eq(
+    decimal(half + padding + "1").reinterpret_as_uint64(),
+    0x3ff0000000000001UL,
+  )
+}
+
+///|
+test "overflow cannot silently become a numeric zero or a zero weight" {
+  let x = String::make(310, '9') + "e-1"
+  let weights = AttributeWeights::new()
+  let data = parse(
+    "@relation r\n@attribute n numeric {" +
+    x +
+    "}\n@data\n" +
+    x +
+    "\n{0 -" +
+    x +
+    "},{" +
+    x +
+    "}\n",
+    weights~,
+  )
+  assert_eq(weights.by_name["n"], @double.infinity)
+  assert_eq(data.rows[0].values, [Number(@double.infinity)])
+  assert_eq(data.rows[1].values, [Number(@double.neg_infinity)])
+  assert_eq(data.rows[1].weight, @double.infinity)
+  assert_eq(parse(write_sparse(data)), data)
+  let unweighted = parse(
+    "@relation r\n@attribute x numeric\n@data\n" + x + "\n",
+  )
+  let plan = fit_features(unweighted.schema)
+  assert_true(
+    try {
+      ignore(profile(unweighted))
+      false
+    } catch {
+      Invalid(_) => true
+      _ => false
+    },
+  )
+  assert_true(
+    try {
+      ignore(encode_features(plan, unweighted))
+      false
+    } catch {
+      Invalid(_) => true
+      _ => false
+    },
+  )
+}
