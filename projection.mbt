@@ -68,13 +68,25 @@ pub fn slice_rows(
   end : Int32,
   limits~ : Limits = Limits::default(),
 ) -> Dataset raise ArffError {
-  validate(data, limits~)
+  let budget = validated_budget(data, limits)
   if start < 0 || end < start || end > data.rows.length() {
     raise Invalid("invalid half-open row interval")
   }
+  // Resolve against the full source before dropping the defining row.
   let rows = []
-  for i = start; i < end; i = i + 1 {
-    rows.push(copy_record(data.rows[i]))
+  if start < end && has_dictionary_references(data.rows) {
+    let resolved = resolve_dictionary_zero(
+      data.schema.attributes,
+      data.rows,
+      budget,
+    )
+    for i = start; i < end; i = i + 1 {
+      rows.push(resolved[i])
+    }
+  } else {
+    for i = start; i < end; i = i + 1 {
+      rows.push(copy_record(data.rows[i]))
+    }
   }
   { schema: copy_schema(data.schema), rows, }
 }

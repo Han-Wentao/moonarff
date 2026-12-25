@@ -7,8 +7,8 @@ pub fn concatenate(
   union_domains~ : Bool = false,
   limits~ : Limits = Limits::default(),
 ) -> Dataset raise ArffError {
-  validate(left, limits~)
-  validate(right, limits~)
+  let left_budget = validated_budget(left, limits)
+  let right_budget = validated_budget(right, limits)
   let width = left.schema.attributes.length()
   if width != right.schema.attributes.length() {
     raise Invalid("concatenate schema width differs")
@@ -61,14 +61,66 @@ pub fn concatenate(
     }
     attributes.push({ name: a.name, kind, })
   }
-  let rows = left.rows.map(copy_record)
-  for row in right.rows {
-    rows.push(copy_record(row))
+  // Index zero belongs to a source file, never to the combined table.
+  let rows = resolve_dictionary_zero(
+    left.schema.attributes,
+    left.rows,
+    left_budget,
+  )
+  let tail = resolve_dictionary_zero(
+    right.schema.attributes,
+    right.rows,
+    right_budget,
+  )
+  for row in tail {
+    rows.push(row)
   }
+  check_dictionary_merge(attributes, rows)
   let result = {
     schema: { relation: left.schema.relation, attributes, },
     rows,
   }
   validate(result, limits~)
   result
+}
+
+///|
+// After per-source resolution, an unresolved reference may coexist only
+// with missing values or other unresolved references at the same path.
+fn check_dictionary_merge(
+  attributes : Array[Attribute],
+  rows : Array[Record],
+) -> Unit raise ArffError {
+  for i, attribute in attributes {
+    match attribute.kind {
+      Text | Relational(_) => {
+        let mut unresolved = false
+        let mut defined = false
+        let nested = []
+        for row in rows {
+          match row.values[i] {
+            Missing => ()
+            DictionaryZero => unresolved = true
+            Relation(children) => {
+              defined = true
+              for child in children {
+                nested.push(child)
+              }
+            }
+            _ => defined = true
+          }
+          if unresolved && defined {
+            raise Unsupported(
+              "concatenation would rebind an unresolved dictionary: " +
+              attribute.name,
+            )
+          }
+        }
+        if attribute.kind is Relational(children) && !nested.is_empty() {
+          check_dictionary_merge(children, nested)
+        }
+      }
+      _ => ()
+    }
+  }
 }

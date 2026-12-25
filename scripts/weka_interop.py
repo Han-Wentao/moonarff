@@ -21,6 +21,16 @@ def quote(s):
     return "'" + s.replace('\\', '\\\\').replace("'", "\\'").replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') + "'"
 
 def fixtures():
+    # Outside quotes a backslash is ordinary, even before a separator.
+    text = "@relation lex\n@attribute s string\n@data\n"
+    yield text + "C:\\temp\\new\nab\\q\nab\\101\n\\folder\n{0 C:\\tmp}\n"
+    yield text + "left\\\nright\nleft\\\rright\nleft\\\r\nright\n"
+    yield text + "'one\\\ntwo'\n\"three\\\nfour\"\n"
+    yield "@relation paths\n@attribute s {abq,ab\\q}\n@data\nab\\q\nabq\n"
+    yield ("@relation sep\n@attribute s string\n@attribute n numeric\n@data\n"
+           "C:\\temp\\,2\nhello\t3,{2.5}\n'a\tb'\t4\n?\t2\n")
+    yield ("@relation mix\n@attribute s {a,b}\n@attribute n numeric\n"
+           "@attribute m numeric\n@data\na\t2,3\nb,4\t5\n?\t6\t?\n")
     # Millisecond values independently checked as numbers, not merely strings after a round trip.
     patterns = [
         ('yyyy-MM-dd G', ['9999-01-01 BC','9999-12-31 BC','0001-01-01 BC','0044-03-15 BC','0001-12-31 BC','1970-01-01 AD','2024-02-29 AD']),
@@ -199,13 +209,14 @@ def main():
         work=Path(temp)
         src=work/'sources'; src.mkdir()
         cases=list(fixtures())
-        for i,source in enumerate(cases): (src/('%03d.arff'%i)).write_text(source,encoding='utf-8')
+        # Text mode would change LF to CRLF on Windows inside quoted data.
+        for i,source in enumerate(cases): (src/('%03d.arff'%i)).write_bytes(source.encode('utf-8'))
         def java(source,output):
             subprocess.run(['java','-cp',str(work)+os.pathsep+str(jar),'WekaOracle',str(source),str(output)],check=True)
         subprocess.run(['javac','-encoding','UTF-8','-cp',str(jar),'-d',str(work),str(ROOT/'scripts/WekaOracle.java')],check=True)
         ref=work/'reference'; java(src,ref)
         expected=[json.loads((ref/('%03d.json'%i)).read_text(encoding='utf-8'), parse_constant=lambda value: value) for i in range(len(cases))]
-        written=[(ref/('%03d.arff'%i)).read_text(encoding='utf-8') for i in range(len(cases))]
+        written=[(ref/('%03d.arff'%i)).read_bytes().decode('utf-8') for i in range(len(cases))]
         # Instances.toString uses Weka's display precision (6 decimal places),
         # so it may round subnormals to zero and nearby doubles to one. The
         # expected semantics of a Weka-written input must come from rereading
@@ -231,9 +242,9 @@ def main():
             semantic,outputs=chunk.split('@@ARFF@@\n',1)
             assert json.loads(semantic, parse_constant=lambda value: value)==want,('MoonBit internal semantic mismatch',i,json.loads(semantic),want)
             dense,sparse,relay=outputs.split('@@END@@',1)[0].split('@@ARFF@@\n')
-            (exports/('%03d-relay.arff'%i)).write_text(relay,encoding='utf-8')
-            (exports/('%03d-dense.arff'%i)).write_text(dense,encoding='utf-8')
-            (exports/('%03d-sparse.arff'%i)).write_text(sparse,encoding='utf-8')
+            (exports/('%03d-relay.arff'%i)).write_bytes(relay.encode('utf-8'))
+            (exports/('%03d-dense.arff'%i)).write_bytes(dense.encode('utf-8'))
+            (exports/('%03d-sparse.arff'%i)).write_bytes(sparse.encode('utf-8'))
         checked=work/'checked'; java(exports,checked)
         for i,want in enumerate(expectations):
             for kind in ['dense','sparse','relay']:

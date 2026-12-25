@@ -8,10 +8,10 @@ pub(all) struct FeatureColumn {
 
 ///|
 /// A fitted plan owns a snapshot of ordered domains, independent of later mutations.
-pub struct FeaturePlan {
-  priv schema : Schema
-  priv columns : Array[FeatureColumn]
-  priv offsets : Array[Int32]
+struct FeaturePlan {
+  schema : Schema
+  columns : Array[FeatureColumn]
+  offsets : Array[Int32]
 }
 
 ///|

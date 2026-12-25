@@ -55,7 +55,12 @@ pub fn encode_features(
           for j = start; j < end; j = j + 1 {
             mask[j] = true
           }
-        Number(n) | DateValue(n) => encoded[start] = n
+        Number(n) | DateValue(n) => {
+          if !finite(n) {
+            raise Invalid("feature matrix requires finite values")
+          }
+          encoded[start] = n
+        }
         DictionaryZero =>
           raise Unsupported(
             "unresolved dictionary index zero cannot be feature encoded",
@@ -114,6 +119,10 @@ pub fn validate_features(
     for i, attribute in plan.schema.attributes {
       let start = plan.offsets[i]
       match attribute.kind {
+        Date(pattern) =>
+          if !batch.missing[r][start] {
+            ignore(format_date(row[start], pattern))
+          }
         Nominal(labels) => {
           let mut active = 0
           for j = start; j < start + labels.length(); j = j + 1 {

@@ -34,9 +34,10 @@ pub fn features_csv(
         out.write_char(',')
       }
       if !batch.missing[r][j] {
-        out.write_string(
-          cell_text(Number(value), { name: "feature", kind: Numeric, }, limits),
-        )
+        out.write_string(number_output(value))
+      } else if row.length() == 1 {
+        // A bare empty line is skipped by many CSV readers.
+        out.write_string("\"\"")
       }
     }
     out.write_string("\r\n")

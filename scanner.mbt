@@ -23,12 +23,13 @@ pub(all) struct Token {
 
 ///|
 /// Scanner owns a bounded copy of Unicode scalars. Positions are scalar based.
-pub struct Scanner {
-  priv chars : Array[Char]
-  priv mut pos : Int32
-  priv mut line : Int32
-  priv mut column : Int32
-  priv max_token : Int32
+struct Scanner {
+  chars : Array[Char]
+  mut pos : Int32
+  mut line : Int32
+  mut column : Int32
+  max_token : Int32
+  mut leading_tab : Bool
 }
 
 ///|
@@ -44,7 +45,14 @@ pub fn Scanner::new(
   for ch in source {
     chars.push(ch)
   }
-  { chars, pos: 0, line: 1, column: 1, max_token: limits.max_token, }
+  {
+    chars,
+    pos: 0,
+    line: 1,
+    column: 1,
+    max_token: limits.max_token,
+    leading_tab: false,
+  }
 }
 
 ///|
@@ -78,9 +86,13 @@ fn delimiter(c : Char) -> Bool {
 
 ///|
 pub fn Scanner::next(self : Scanner) -> Token raise ArffError {
+  self.leading_tab = false
   while self.pos < self.chars.length() {
     let c = self.chars[self.pos]
     if horizontal(c) {
+      if c == '\t' {
+        self.leading_tab = true
+      }
       ignore(self.take())
       continue
     }
@@ -100,9 +112,6 @@ pub fn Scanner::next(self : Scanner) -> Token raise ArffError {
     return { kind: End, text: "", quoted: false, line, column, }
   }
   let c = self.take()
-  if c == '\\' {
-    raise Syntax(line, column, "quote words containing escapes")
-  }
   let simple = match c {
     ',' => Some(Comma)
     '{' => Some(Open)
@@ -143,11 +152,16 @@ pub fn Scanner::next(self : Scanner) -> Token raise ArffError {
     if ch == '\n' || ch == '\r' {
       raise Syntax(line, column, "unclosed quoted token")
     }
-    if ch == '\\' {
+    if quoted && ch == '\\' {
       if self.pos == self.chars.length() {
         raise Syntax(line, column, "truncated escape")
       }
       let escaped = self.take()
+      // A quoted, escaped physical line break is part of this field.
+      if escaped == '\r' {
+        self.line += 1
+        self.column = 1
+      }
       match escaped {
         'n' => out.write_char('\n')
         'r' => out.write_char('\r')

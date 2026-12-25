@@ -21,8 +21,9 @@ test "reader snapshots cannot corrupt live width and errors are terminal" {
 }
 
 ///|
-test "unquoted embedded quotes and leading escapes are rejected" {
-  for text in ["ab'cd", "\\abc"] {
+test "unquoted embedded quotes are rejected and initial backslashes are literal" {
+  assert_eq(Scanner::new("\\abc").next().text, "\\abc")
+  for text in ["ab'cd", "ab\"cd"] {
     let scanner = Scanner::new(text)
     let rejected = try {
       let _ = scanner.next()

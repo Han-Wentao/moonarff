@@ -1,12 +1,14 @@
 # Weka ARFF 格式兼容矩阵
 
-最终目标是完整兼容 Weka ARFF 格式，包括日期格式及其他必要语义。0.2.11 修复了流式词法定位、头部长度计量和稀疏关系默认值的可变别名与预算问题。项目仍未达到全部格式兼容。固定 Locale.US / UTC 的 Java 17、Weka 3.8.6 独立探针覆盖 2901 组日期接受/拒绝及 epoch 行为；这不等同于全部 pattern、地区与时区历史的穷尽证明。下表的待补齐项属于该目标；数据变换、统计或测试数量不能替代它们。
+最终目标是完整兼容 Weka ARFF 格式，包括日期格式及其他必要语义。0.2.12 补充了引号内外反斜杠、密集 TAB 分隔、字典隔离与记录预算的验证。项目仍未达到全部格式兼容。固定 Locale.US / UTC 的 Java 17、Weka 3.8.6 独立探针覆盖 2901 组日期接受/拒绝及 epoch 行为；这不等同于全部 pattern、地区与时区历史的穷尽证明。下表的待补齐项属于该目标；数据变换、统计或测试数量不能替代它们。
 
 ## 当前可复现范围
 
-| 语义 | 0.2.11 交付行为（含 0.2.6 日期修复） | 验证入口 |
+| 语义 | 0.2.12 交付行为（含 0.2.6 日期修复） | 验证入口 |
 | --- | --- | --- |
 | 模式、Numeric / Nominal / String、缺失值 | 读写声明类别域，区分字面量 `?` 与缺失 | 核心测试、LIAC-ARFF 差分、Weka 互操作 |
+| 分隔与转义 | 密集支持逗号及 TAB；未引用反斜杠保留字面值。引用反斜杠可转义单个 LF 或 CR，不接受实际 CRLF 续行及裸换行；拒绝超过声明列数的数据 | exchange_wbtest、按相同原始字节输入 Weka 与 MoonARFF 的对照 |
+| 独立来源字典 | 拼接各自回填后才合并；禁止跨源绑定，嵌套路径同样处理；切片不会遗失片外首值 | exchange_wbtest、frame_wbtest |
 | 密集／稀疏 | 支持省略的数值／类别／日期默认值；输出显式保留文本和关系 | 稀疏测试及 Weka 双向输出 |
 | Date 数值与英文文本 | 支持 SimpleDateFormat 数字/英文月份星期/纪元/时钟/数值及时区名模式子集；日期数字遵循 Java 17 `Character.digit(char, 10)`（BMP 十进制数字），并接受数值字段的负零；epoch 以 IEEE-754 Double 表示；日历转换覆盖 Java Date 的有符号 long 毫秒边界；Double epoch 在大于 2^53 毫秒后分辨率自然降低；支持 BC | 日期回归及 Weka 3.8.6 epoch 对照（含 Unicode 十进制数字、负零、BC、多位字段宽度、时区名称） |
 | 日期文本解析 | 英文名称不依赖 pattern 输出宽度且大小写不敏感；相邻字段按模式宽度消费；支持前导数字空白和完成 pattern 后的尾随文本；支持可识别字段组合及后写字段优先级 | 本地回归及固定版本 Weka 双向差分 |
@@ -32,7 +34,7 @@
 
 ## 验证与来源
 
-`python scripts/weka_interop.py` 使用校验 SHA-256 的外部 Weka 3.8.6，比较 191 份合成原始输入、191 份 Weka 写回输入、764 份密集／稀疏输出，以及 382 份流式记录回填前的稀疏转写；同时检查内部 epoch、权重、嵌套值和全量／增量一致性。该样本集覆盖表中当前能力，不能证明所有 Weka 文件或全部日期模式兼容。`python scripts/differential.py` 保留 LIAC-ARFF 支持子集的独立对照。参考实现分别安装，不进入生产包。
+`python scripts/weka_interop.py` 使用校验 SHA-256 的外部 Weka 3.8.6，比较 197 份合成原始输入、197 份 Weka 写回输入、788 份密集／稀疏输出，以及 394 份流式记录回填前的稀疏转写；同时检查内部 epoch、权重、嵌套值和全量／增量一致性。该样本集覆盖表中当前能力，不能证明所有 Weka 文件或全部日期模式兼容。`python scripts/differential.py` 保留 LIAC-ARFF 支持子集的独立对照。参考实现分别安装，不进入生产包。
 
 行为依据为 [Weka ARFF 说明](https://waikato.github.io/weka-wiki/formats_and_processing/arff_stable/) 和 [Java 17 SimpleDateFormat](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/text/SimpleDateFormat.html)。机器学习训练、DataFrame 查询、Java 对象序列化不属于 ARFF 文本格式兼容目标。
 

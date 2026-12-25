@@ -23,16 +23,25 @@ fn quote_word(text : String) -> String {
 fn write_attributes(
   attributes : Array[Attribute],
   out : BoundedText,
+  limits : Limits,
 ) -> Unit raise ArffError {
   for attribute in attributes {
     out.write_string("@attribute " + quote_word(attribute.name) + " ")
     match attribute.kind {
       Numeric => out.write_string("numeric\n")
       Text => out.write_string("string\n")
-      Date(pattern) => out.write_string("date " + quote_word(pattern) + "\n")
+      Date(pattern) =>
+        if pattern.length() > limits.max_token &&
+          pattern == default_date_format() {
+          out.write_string("date\n")
+        } else {
+          out.write_string(
+            "date " + quote_word(output_token(pattern, limits)) + "\n",
+          )
+        }
       Relational(children) => {
         out.write_string("relational\n")
-        write_attributes(children, out)
+        write_attributes(children, out, limits)
         out.write_string("@end " + quote_word(attribute.name) + "\n")
       }
       Nominal(labels) => {
@@ -50,10 +59,35 @@ fn write_attributes(
 }
 
 ///|
-fn write_header(schema : Schema, out : BoundedText) -> Unit raise ArffError {
+fn write_header(
+  schema : Schema,
+  out : BoundedText,
+  limits : Limits,
+) -> Unit raise ArffError {
+  // Longest required keyword (and longest type keyword: relational).
+  if limits.max_token < "@attribute".length() {
+    raise Limit("header token budget")
+  }
   out.write_string("@relation " + quote_word(schema.relation) + "\n\n")
-  write_attributes(schema.attributes, out)
+  write_attributes(schema.attributes, out, limits)
   out.write_string("\n@data\n")
+}
+
+///|
+fn number_output(n : Double) -> String {
+  if n == 0.0 && 1.0 / n < 0.0 {
+    "-0.0"
+  } else {
+    n.to_string()
+  }
+}
+
+///|
+fn output_token(text : String, limits : Limits) -> String raise ArffError {
+  if text.length() > limits.max_token {
+    raise Limit("formatted token budget")
+  }
+  text
 }
 
 ///|
@@ -65,11 +99,12 @@ fn cell_text(
 ) -> String raise ArffError {
   match value {
     Missing => "?"
-    Number(n) => if n == 0.0 && 1.0 / n < 0.0 { "-0.0" } else { n.to_string() }
+    Number(n) => output_token(number_output(n), limits)
     Label(s) => quote_word(s)
     DateValue(n) =>
       match attribute.kind {
-        Date(pattern) => quote_word(format_date(n, pattern))
+        Date(pattern) =>
+          quote_word(output_token(format_date(n, pattern), limits))
         _ => raise Invalid("date cell schema mismatch")
       }
     DictionaryZero =>
@@ -133,7 +168,9 @@ fn write_row(
     out.write_char('}')
   }
   if row.weight != 1.0 {
-    out.write_string(",{" + row.weight.to_string() + "}")
+    out.write_string(
+      ",{" + output_token(number_output(row.weight), limits) + "}",
+    )
   }
   out.write_char('\n')
 }
@@ -146,7 +183,7 @@ pub fn write(
 ) -> String raise ArffError {
   let budget = validated_budget(data, limits)
   let out = BoundedText::new(limits.max_input)
-  write_header(data.schema, out)
+  write_header(data.schema, out, limits)
   let rows = resolve_dictionary_zero(data.schema.attributes, data.rows, budget)
   for row in rows {
     write_row(data.schema.attributes, row, false, out, limits)

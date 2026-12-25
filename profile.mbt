@@ -160,7 +160,17 @@ fn numeric_summary(
   let normalized_m2 = (squares +
   square_correction -
   residual_sum * (residual_sum / count.to_double())).max(0.0)
-  let variance = scale * (scale * (normalized_m2 / (count - 1).to_double()))
+  let estimate = scale * (scale * (normalized_m2 / (count - 1).to_double()))
+  // The two extreme observations alone imply variance >= range^2/(2*(n-1)).
+  // With an Int32 count, a spread this large cannot fit even at maximum n.
+  if scale > 1.0e159 {
+    raise Invalid("sample variance overflow")
+  }
+  let variance = if !finite(estimate) || estimate >= 1.79769e308 {
+    boundary_variance(rows, index, count)
+  } else {
+    estimate
+  }
   if !finite(mean) || !finite(variance) {
     raise Invalid(
       "numeric profile overflow; values exceed finite summary range",

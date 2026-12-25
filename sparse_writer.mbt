@@ -4,9 +4,14 @@ pub fn write_sparse(
   data : Dataset,
   limits~ : Limits = Limits::default(),
 ) -> String raise ArffError {
-  validate(data, limits~)
+  let budget = validated_budget(data, limits)
+  if has_dictionary_references(data.rows) {
+    // Preflight expansion as parse() will do, but keep the original sparse
+    // omissions in the output. A StreamWriter cannot see future records.
+    ignore(resolve_dictionary_zero(data.schema.attributes, data.rows, budget))
+  }
   let out = BoundedText::new(limits.max_input)
-  write_header(data.schema, out)
+  write_header(data.schema, out, limits)
   for row in data.rows {
     write_row(data.schema.attributes, row, true, out, limits)
   }

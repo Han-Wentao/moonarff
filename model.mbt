@@ -50,6 +50,24 @@ pub(all) struct Dataset {
 }
 
 ///|
+// Only traverse validated graphs: nested records have already been bounded.
+fn has_dictionary_references(rows : Array[Record]) -> Bool {
+  for row in rows {
+    for cell in row.values {
+      match cell {
+        DictionaryZero => return true
+        Relation(children) =>
+          if has_dictionary_references(children) {
+            return true
+          }
+        _ => ()
+      }
+    }
+  }
+  false
+}
+
+///|
 /// Resolve Weka dictionary-index-zero references once later explicit values reveal each dictionary.
 fn resolve_dictionary_zero(
   attributes : Array[Attribute],

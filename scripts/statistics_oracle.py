@@ -48,6 +48,14 @@ def fixtures():
              [0.1] * 1000, [1e308] * 100, [5e-324] * 100,
              [0.] * 100 + [1.], [1.] * 100 + [0.],
              [1e150, 1., -1e150], [1e150, -1e150, 1.]]
+    # Perturb both sides of the overflow boundary in representable steps.
+    # Fraction, not the algorithm under test, determines which ones round up.
+    a = 1.1611502276392735e154
+    for triple in ([-a, -a, a], [-1.1726995550334708e154,
+                   -1.125791572832132e154, 1.172699555033471e154]):
+        for delta in range(-8, 9):
+            v = triple[:2] + [triple[2] + delta * ulp(triple[2])]
+            cases.extend([v, [None] + list(reversed(v))])
     rng = random.Random(20261205)
     # Dyadic offsets and integer-ULP perturbations preserve small spreads.
     for exponent in [-520, -300, -50, 0, 30, 50, 52, 100, 300, 500]:
@@ -116,7 +124,7 @@ def case_source(index, values, date):
         # Mean error is measured in input ULPs, not relative to a near-zero
         # mean. Variance has a tight relative bound + subnormal rounding.
         mean_tol = max([ulp(x) for x in present] or [5e-324]) * 4
-        var_tol = None if variance == 0 else (max(abs(variance) * 2e-13, 5e-324 * 4)
+        var_tol = None if variance == 0 or (variance is not None and variance > 1.79769e308) else (max(abs(variance) * 2e-13, 5e-324 * 4)
                                             if variance is not None else None)
         body = '''  match profile(data).columns[0] {
     NumericProfile(s) | DateProfile(s) => {

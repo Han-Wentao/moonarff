@@ -331,7 +331,23 @@ fn read_record_tokens(
     return None
   }
   let tokens = [first]
-  for token in line_tokens(scanner, limits.max_attributes * 3 + 7) {
+  let cap = limits.max_attributes * 3 + 8
+  while true {
+    let token = scanner.next()
+    if token.kind == Newline || token.kind == End {
+      break
+    }
+    // A tab between two dense cells separates them. It is whitespace in
+    // headers, around commas and between a sparse index and its value.
+    if first.kind != Open &&
+      scanner.leading_tab &&
+      tokens[tokens.length() - 1].kind == Word &&
+      token.kind == Word {
+      tokens.push({ ..token, kind: Comma, text: "", quoted: false, })
+    }
+    if tokens.length() >= cap {
+      raise Limit("tokens per line budget")
+    }
     tokens.push(token)
   }
   Some(tokens)
@@ -377,7 +393,11 @@ fn parse_record_tokens(
     i += 1
     if column + 1 < attributes.length() {
       if i >= tokens.length() || tokens[i].kind != Comma {
-        raise Syntax(first.line, first.column, "comma required between cells")
+        raise Syntax(
+          first.line,
+          first.column,
+          "comma or tab required between cells",
+        )
       }
       i += 1
     }
@@ -394,12 +414,12 @@ fn parse_record_tokens(
 
 ///|
 /// In-memory pull reader. Use StreamReader for bounded chunk-fed incremental input.
-pub struct Reader {
-  priv schema : Schema
-  priv scanner : Scanner
-  priv budget : FormatBudget
-  priv mut failed : Bool
-  priv mut ended : Bool
+struct Reader {
+  schema : Schema
+  scanner : Scanner
+  budget : FormatBudget
+  mut failed : Bool
+  mut ended : Bool
 }
 
 ///|

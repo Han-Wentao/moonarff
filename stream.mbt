@@ -1,21 +1,25 @@
 ///|
-/// Push parser retaining only a bounded header and current physical record.
+/// Push parser retaining only a bounded header and current logical record.
 /// Records are delivered synchronously; caller backpressure requires no row queue.
-pub struct StreamReader {
-  priv limits : Limits
-  priv budget : FormatBudget
-  priv mut header : BoundedText
-  priv mut line : BoundedText
-  priv mut schema : Schema?
-  priv mut line_number : Int32
-  priv mut previous_cr : Bool
-  priv mut header_remaining : Int32?
-  priv mut failed : Bool
-  priv mut finished : Bool
-  priv mut busy : Bool
-  priv mut utf8_need : Int32
-  priv mut utf8_value : Int32
-  priv mut utf8_min : Int32
+struct StreamReader {
+  limits : Limits
+  budget : FormatBudget
+  mut header : BoundedText
+  mut line : BoundedText
+  mut schema : Schema?
+  mut line_number : Int32
+  mut previous_cr : Bool
+  mut quote : Char?
+  mut escaping : Bool
+  mut comment : Bool
+  mut continuations : Int32
+  mut header_remaining : Int32?
+  mut failed : Bool
+  mut finished : Bool
+  mut busy : Bool
+  mut utf8_need : Int32
+  mut utf8_value : Int32
+  mut utf8_min : Int32
 }
 
 ///|
@@ -31,6 +35,10 @@ pub fn StreamReader::new(
     schema: None,
     line_number: 1,
     previous_cr: false,
+    quote: None,
+    escaping: false,
+    comment: false,
+    continuations: 0,
     header_remaining: Some(limits.max_input),
     failed: false,
     finished: false,
@@ -94,7 +102,11 @@ fn StreamReader::emit_line(
         emit(parse_record_tokens(schema.attributes, tokens, self.budget, 0))
       }
   }
-  self.line_number += 1
+  self.line_number += self.continuations + 1
+  self.continuations = 0
+  self.quote = None
+  self.escaping = false
+  self.comment = false
 }
 
 ///|
@@ -121,12 +133,36 @@ fn StreamReader::accept(
     self.previous_cr = false
     return
   }
-  self.previous_cr = ch == '\r'
+  // Frame records without rescanning the accumulated prefix on each chunk.
+  // Only a backslash *inside* a quote can escape one physical newline.
   if ch == '\n' || ch == '\r' {
-    self.emit_line(emit, terminated=true)
-  } else {
-    self.line.write_char(ch)
+    if !self.escaping {
+      self.previous_cr = ch == '\r'
+      self.emit_line(emit, terminated=true)
+      return
+    }
+    self.continuations += 1
   }
+  self.previous_cr = false
+  if !self.comment {
+    match self.quote {
+      Some(q) =>
+        if self.escaping {
+          self.escaping = false
+        } else if ch == '\\' {
+          self.escaping = true
+        } else if ch == q {
+          self.quote = None
+        }
+      None =>
+        if ch == '%' {
+          self.comment = true
+        } else if ch == '\'' || ch == '"' {
+          self.quote = Some(ch)
+        }
+    }
+  }
+  self.line.write_char(ch)
 }
 
 ///|
@@ -246,14 +282,14 @@ pub fn StreamReader::finish(
 
 ///|
 /// Streaming writer. The sink owns transport, buffering and backpressure.
-pub struct StreamWriter {
-  priv schema : Schema
-  priv budget : FormatBudget
-  priv sink : (String) -> Unit raise ArffError
-  priv sparse : Bool
-  priv mut failed : Bool
-  priv mut finished : Bool
-  priv mut busy : Bool
+struct StreamWriter {
+  schema : Schema
+  budget : FormatBudget
+  sink : (String) -> Unit raise ArffError
+  sparse : Bool
+  mut failed : Bool
+  mut finished : Bool
+  mut busy : Bool
 }
 
 ///|
@@ -266,7 +302,7 @@ pub fn StreamWriter::new(
   validate_schema(schema, limits~)
   let snapshot = copy_schema(schema)
   let header = BoundedText::new(limits.max_input)
-  write_header(snapshot, header)
+  write_header(snapshot, header, limits)
   sink(header.to_string())
   {
     schema: snapshot,
@@ -296,7 +332,9 @@ pub fn StreamWriter::write(
     self.failed = true
   }
   validate_row(self.schema.attributes, row, self.budget, 0)
-  let out = BoundedText::new(self.budget.limits.max_input)
+  // write_row always appends exactly one LF; the frame limit counts the
+  // payload only, just like StreamReader (max_input is capped at 2^28).
+  let out = BoundedText::new(self.budget.limits.max_input + 1)
   write_row(self.schema.attributes, row, self.sparse, out, self.budget.limits)
   (self.sink)(out.to_string())
 }
