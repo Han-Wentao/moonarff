@@ -5,14 +5,19 @@ fn sparse_index(token : Token, width : Int32) -> Int32 raise ArffError {
     raise Syntax(token.line, token.column, "unquoted sparse index required")
   }
   let mut value = 0
-  for ch in token.text {
-    let digit = ch.to_int() - 48
+  let negative = token.text[0] == 45
+  let start = if negative || token.text[0] == 43 { 1 } else { 0 }
+  if start == token.text.length() {
+    raise Syntax(token.line, token.column, "sparse index requires digits")
+  }
+  for i in start..<token.text.length() {
+    let digit = date_decimal_digit(token.text[i])
     if digit < 0 || digit > 9 || value > (2147483647 - digit) / 10 {
       raise Syntax(token.line, token.column, "invalid sparse index")
     }
     value = value * 10 + digit
   }
-  if value >= width {
+  if (negative && value != 0) || value >= width {
     raise Syntax(token.line, token.column, "sparse index outside schema")
   }
   value
@@ -25,6 +30,7 @@ fn sparse_record(
   weight : Double,
   budget : FormatBudget,
   depth : Int32,
+  scope : DateContext,
 ) -> Record raise ArffError {
   let first = tokens[0]
   let width = attributes.length()
@@ -45,7 +51,9 @@ fn sparse_record(
     if i >= tokens.length() {
       raise Syntax(first.line, first.column, "sparse value required")
     }
-    cells[index] = Some(parse_cell(attributes[index], tokens[i], budget, depth))
+    cells[index] = Some(
+      parse_cell(attributes[index], tokens[i], budget, depth, scope, index),
+    )
     i += 1
     if i < tokens.length() && tokens[i].kind == Close {
       break

@@ -23,27 +23,24 @@ fn quote_word(text : String) -> String {
 fn write_attributes(
   attributes : Array[Attribute],
   out : BoundedText,
+  weights : AttributeWeights,
   limits : Limits,
 ) -> Unit raise ArffError {
+  let mut seen = 0
+  let mut nested = 0
   for attribute in attributes {
     out.write_string("@attribute " + quote_word(attribute.name) + " ")
     match attribute.kind {
-      Numeric => out.write_string("numeric\n")
-      Text => out.write_string("string\n")
+      Numeric => out.write_string("numeric")
+      Text => out.write_string("string")
       Date(pattern) =>
         if pattern.length() > limits.max_token &&
           pattern == default_date_format() {
-          out.write_string("date\n")
+          out.write_string("date")
         } else {
-          out.write_string(
-            "date " + quote_word(output_token(pattern, limits)) + "\n",
-          )
+          out.write_string("date " + quote_word(output_token(pattern, limits)))
         }
-      Relational(children) => {
-        out.write_string("relational\n")
-        write_attributes(children, out, limits)
-        out.write_string("@end " + quote_word(attribute.name) + "\n")
-      }
+      Relational(_) => out.write_string("relational")
       Nominal(labels) => {
         out.write_char('{')
         for i, label in labels {
@@ -52,9 +49,28 @@ fn write_attributes(
           }
           out.write_string(quote_word(label))
         }
-        out.write_string("}\n")
+        out.write_string("}")
       }
     }
+    if weights.by_name.get(attribute.name) is Some(weight) {
+      seen += 1
+      out.write_string(" {" + output_token(number_output(weight), limits) + "}")
+    }
+    out.write_char('\n')
+    if attribute.kind is Relational(children) {
+      let child = match weights.children.get(attribute.name) {
+        Some(child) => {
+          nested += 1
+          child
+        }
+        None => AttributeWeights::new()
+      }
+      write_attributes(children, out, child, limits)
+      out.write_string("@end " + quote_word(attribute.name) + "\n")
+    }
+  }
+  if seen != weights.by_name.length() || nested != weights.children.length() {
+    raise Invalid("attribute weight path does not match schema")
   }
 }
 
@@ -63,13 +79,19 @@ fn write_header(
   schema : Schema,
   out : BoundedText,
   limits : Limits,
+  weights : AttributeWeights?,
 ) -> Unit raise ArffError {
   // Longest required keyword (and longest type keyword: relational).
   if limits.max_token < "@attribute".length() {
     raise Limit("header token budget")
   }
   out.write_string("@relation " + quote_word(schema.relation) + "\n\n")
-  write_attributes(schema.attributes, out, limits)
+  write_attributes(
+    schema.attributes,
+    out,
+    weights.unwrap_or(AttributeWeights::new()),
+    limits,
+  )
   out.write_string("\n@data\n")
 }
 
@@ -179,11 +201,12 @@ fn write_row(
 /// Materialized output; StreamWriter emits one validated record to a sink at a time.
 pub fn write(
   data : Dataset,
+  weights? : AttributeWeights,
   limits~ : Limits = Limits::default(),
 ) -> String raise ArffError {
   let budget = validated_budget(data, limits)
   let out = BoundedText::new(limits.max_input)
-  write_header(data.schema, out, limits)
+  write_header(data.schema, out, limits, weights)
   let rows = resolve_dictionary_zero(data.schema.attributes, data.rows, budget)
   for row in rows {
     write_row(data.schema.attributes, row, false, out, limits)

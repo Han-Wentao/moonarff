@@ -52,7 +52,7 @@ pub fn feature_dictionary_csv(
   plan : FeaturePlan,
   limits~ : Limits = Limits::default(),
 ) -> String raise ArffError {
-  limits.check()
+  validate_schema(plan.schema, limits~)
   if plan.width() > limits.max_attributes {
     raise Limit("dictionary feature width budget")
   }

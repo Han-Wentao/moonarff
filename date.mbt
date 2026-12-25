@@ -419,6 +419,7 @@ fn parse_date_window(
   text : String,
   pattern : String,
   century_start : Double,
+  context~ : DateContext = DateContext::new(),
 ) -> Double raise ArffError {
   let parts = date_parts(pattern)
   let mut pos = 0
@@ -462,7 +463,7 @@ fn parse_date_window(
   let mut minute = 0
   let mut second = 0
   let mut millis = 0
-  let mut zone : DateZone = { id: "UTC", raw: None, dst: None, }
+  let mut zone : DateZone = { id: context.id, raw: None, dst: None, }
   let mut before_common_era = false
   let mut has_era = false
   for index, part in parts {
@@ -516,6 +517,9 @@ fn parse_date_window(
           ampm = found
           pos += width
         } else if c == 'z' || c == 'Z' || c == 'X' {
+          while pos < text.length() && (text[pos] == 32 || text[pos] == 9) {
+            pos += 1
+          }
           let (offset, consumed) = date_parse_zone(text, pos, c, n, zone)
           zone = offset
           pos += consumed
@@ -1054,6 +1058,7 @@ fn parse_date_window(
   if value < -9223372036854775808.0 || value > 9223372036854775808.0 {
     raise Invalid("date exceeds Java Date long-millisecond range")
   }
+  context.id = zone.id
   value
 }
 

@@ -26,6 +26,14 @@ fn line_tokens(
     if token.kind == Newline || token.kind == End {
       return out
     }
+    // Nominal domains permit whitespace-separated labels, just like rows.
+    if scanner.leading_space &&
+      out.length() >= 3 &&
+      out[1].kind == Open &&
+      out[out.length() - 1].kind == Word &&
+      token.kind == Word {
+      out.push({ ..token, kind: Comma, text: "", quoted: false, })
+    }
     if out.length() >= max_count {
       raise Limit("tokens per line budget")
     }
@@ -108,13 +116,19 @@ fn attribute_line(tokens : Array[Token]) -> Attribute raise ArffError {
 /// Parse and validate the header without consuming or validating data rows.
 pub fn read_schema(
   source : String,
+  weights? : AttributeWeights,
   limits~ : Limits = Limits::default(),
 ) -> Schema raise ArffError {
-  parse_header(Scanner::new(source, limits~), limits)
+  parse_header(Scanner::new(source, limits~), limits, weights)
 }
 
 ///|
-fn parse_header(scanner : Scanner, limits : Limits) -> Schema raise ArffError {
+fn parse_header(
+  scanner : Scanner,
+  limits : Limits,
+  target : AttributeWeights?,
+) -> Schema raise ArffError {
+  let weights = AttributeWeights::new()
   let mut relation : String? = None
   let attributes : Array[Attribute] = []
   while true {
@@ -157,7 +171,7 @@ fn parse_header(scanner : Scanner, limits : Limits) -> Schema raise ArffError {
         if attributes.length() >= limits.max_attributes {
           raise Limit("attribute budget")
         }
-        attributes.push(read_attribute(tokens, scanner, limits, 0))
+        attributes.push(read_attribute(tokens, scanner, limits, 0, weights))
       }
       "@data" => {
         if tokens.length() != 1 {
@@ -173,6 +187,7 @@ fn parse_header(scanner : Scanner, limits : Limits) -> Schema raise ArffError {
         }
         let schema = Schema::{ relation: name, attributes, }
         validate_schema(schema, limits~)
+        weights.commit(target)
         return schema
       }
       _ => raise Syntax(first.line, first.column, "unknown header directive")
@@ -187,12 +202,29 @@ fn read_attribute(
   scanner : Scanner,
   limits : Limits,
   depth : Int32,
+  weights : AttributeWeights,
 ) -> Attribute raise ArffError {
   if depth > 16 {
     raise Limit("relational schema nesting exceeds 16")
   }
-  let attribute = attribute_line(tokens)
+  // Consume just a trailing weight triple, never a single-label domain.
+  let n = tokens.length()
+  let attribute = if n >= 6 &&
+    tokens[n - 3].kind == Open &&
+    tokens[n - 1].kind == Close {
+    let attribute = attribute_line(tokens[:n - 3].to_owned())
+    let value = decimal(
+      require_word(tokens[n - 2], "attribute weight required"),
+    )
+    if value != 1.0 {
+      weights.by_name[attribute.name] = value
+    }
+    attribute
+  } else {
+    attribute_line(tokens)
+  }
   if attribute.kind is Relational(_) {
+    let nested = AttributeWeights::new()
     let children = []
     while true {
       let first = scanner.next()
@@ -216,7 +248,9 @@ fn read_attribute(
           if children.length() >= limits.max_attributes {
             raise Limit("nested attribute budget")
           }
-          children.push(read_attribute(line, scanner, limits, depth + 1))
+          children.push(
+            read_attribute(line, scanner, limits, depth + 1, nested),
+          )
         }
         "@end" => {
           if line.length() != 2 ||
@@ -229,6 +263,9 @@ fn read_attribute(
           }
           if children.is_empty() {
             raise Invalid("relational schema needs attributes")
+          }
+          if !nested.empty() {
+            weights.children[attribute.name] = nested
           }
           return { name: attribute.name, kind: Relational(children), }
         }

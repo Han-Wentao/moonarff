@@ -22,7 +22,7 @@ pub fn fit_features(Schema, limits? : Limits) -> FeaturePlan raise ArffError
 
 pub fn format_date(Double, String) -> String raise ArffError
 
-pub fn parse(String, limits? : Limits) -> Dataset raise ArffError
+pub fn parse(String, weights? : AttributeWeights, limits? : Limits) -> Dataset raise ArffError
 
 pub fn parse_date(String, String) -> Double raise ArffError
 
@@ -30,7 +30,7 @@ pub fn profile(Dataset, limits? : Limits) -> Profile raise ArffError
 
 pub fn project(Dataset, Array[String], limits? : Limits) -> Dataset raise ArffError
 
-pub fn read_schema(String, limits? : Limits) -> Schema raise ArffError
+pub fn read_schema(String, weights? : AttributeWeights, limits? : Limits) -> Schema raise ArffError
 
 pub fn recode_nominal(Dataset, String, Map[String, String], limits? : Limits) -> Dataset raise ArffError
 
@@ -48,9 +48,9 @@ pub fn validate_record(Schema, Record) -> Unit raise ArffError
 
 pub fn validate_schema(Schema, limits? : Limits) -> Unit raise ArffError
 
-pub fn write(Dataset, limits? : Limits) -> String raise ArffError
+pub fn write(Dataset, weights? : AttributeWeights, limits? : Limits) -> String raise ArffError
 
-pub fn write_sparse(Dataset, limits? : Limits) -> String raise ArffError
+pub fn write_sparse(Dataset, weights? : AttributeWeights, limits? : Limits) -> String raise ArffError
 
 // Errors
 pub(all) suberror ArffError {
@@ -81,6 +81,12 @@ pub(all) enum AttributeType {
 pub fn AttributeType::equal(Self, Self) -> Bool
 pub fn AttributeType::not_equal(Self, Self) -> Bool
 pub fn AttributeType::to_repr(Self) -> @debug.Repr
+
+pub(all) struct AttributeWeights {
+  by_name : Map[String, Double]
+  children : Map[String, AttributeWeights]
+}
+pub fn AttributeWeights::new() -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct CategoryCount {
@@ -181,7 +187,7 @@ pub fn Profile::not_equal(Self, Self) -> Bool
 pub fn Profile::to_repr(Self) -> @debug.Repr
 
 type Reader
-pub fn Reader::new(String, limits? : Limits) -> Self raise ArffError
+pub fn Reader::new(String, weights? : AttributeWeights, limits? : Limits) -> Self raise ArffError
 pub fn Reader::next(Self) -> Record? raise ArffError
 pub fn Reader::schema(Self) -> Schema
 
@@ -213,12 +219,12 @@ pub fn StreamReader::buffered_units(Self) -> Int32
 pub fn StreamReader::feed(Self, String, (Record) -> Unit raise ArffError) -> Unit raise ArffError
 pub fn StreamReader::feed_utf8(Self, Bytes, (Record) -> Unit raise ArffError) -> Unit raise ArffError
 pub fn StreamReader::finish(Self, (Record) -> Unit raise ArffError) -> Unit raise ArffError
-pub fn StreamReader::new(limits? : Limits) -> Self raise ArffError
+pub fn StreamReader::new(weights? : AttributeWeights, limits? : Limits) -> Self raise ArffError
 pub fn StreamReader::schema(Self) -> Schema?
 
 type StreamWriter
 pub fn StreamWriter::finish(Self) -> Unit raise ArffError
-pub fn StreamWriter::new(Schema, (String) -> Unit raise ArffError, sparse? : Bool, limits? : Limits) -> Self raise ArffError
+pub fn StreamWriter::new(Schema, (String) -> Unit raise ArffError, sparse? : Bool, weights? : AttributeWeights, limits? : Limits) -> Self raise ArffError
 pub fn StreamWriter::write(Self, Record) -> Unit raise ArffError
 
 pub(all) struct Token {

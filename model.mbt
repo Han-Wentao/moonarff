@@ -234,7 +234,33 @@ pub fn validate_schema(
 }
 
 ///|
+// Weka's DateFormat is attached to a column, including columns in a nested
+// relational header. Keep only its zone identity; raw/DST overrides are per value.
+priv struct DateContext {
+  mut id : String
+  columns : Map[Int32, DateContext]
+}
+
+///|
+fn DateContext::new() -> DateContext {
+  { id: "UTC", columns: {}, }
+}
+
+///|
+fn DateContext::child(self : DateContext, index : Int32) -> DateContext {
+  match self.columns.get(index) {
+    Some(child) => child
+    None => {
+      let child = DateContext::new()
+      self.columns[index] = child
+      child
+    }
+  }
+}
+
+///|
 priv struct FormatBudget {
+  dates : DateContext
   date_start : Double
   limits : Limits
   mut attributes : Int32
@@ -247,6 +273,7 @@ fn FormatBudget::new(limits : Limits) -> FormatBudget {
   {
     limits,
     date_start: date_century_start(),
+    dates: DateContext::new(),
     attributes: 0,
     rows: 0,
     cells: 0,

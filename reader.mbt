@@ -279,6 +279,8 @@ fn parse_cell(
   token : Token,
   budget : FormatBudget,
   depth : Int32,
+  scope : DateContext,
+  column : Int32,
 ) -> Cell raise ArffError {
   let text = require_word(token, "cell value required")
   if text == "?" && !token.quoted {
@@ -294,7 +296,14 @@ fn parse_cell(
       }
     }
     Date(pattern) =>
-      DateValue(parse_date_window(text, pattern, budget.date_start))
+      DateValue(
+        parse_date_window(
+          text,
+          pattern,
+          budget.date_start,
+          context=scope.child(column),
+        ),
+      )
     Text => Label(text)
     Nominal(labels) => {
       if !labels.contains(text) {
@@ -311,7 +320,15 @@ fn parse_cell(
       let scanner = Scanner::new(text, limits=budget.limits)
       let rows = []
       while read_record_tokens(scanner, budget.limits) is Some(tokens) {
-        rows.push(parse_record_tokens(attributes, tokens, budget, depth + 1))
+        rows.push(
+          parse_record_tokens(
+            attributes,
+            tokens,
+            budget,
+            depth + 1,
+            scope.child(column),
+          ),
+        )
       }
       Relation(rows)
     }
@@ -337,12 +354,17 @@ fn read_record_tokens(
     if token.kind == Newline || token.kind == End {
       break
     }
-    // A tab between two dense cells separates them. It is whitespace in
-    // headers, around commas and between a sparse index and its value.
-    if first.kind != Open &&
-      scanner.leading_tab &&
-      tokens[tokens.length() - 1].kind == Word &&
-      token.kind == Word {
+    // In a sparse row only complete index/value pairs can be separated.
+    let last = tokens[tokens.length() - 1].kind
+    if scanner.leading_space &&
+      (
+        (
+          last == Word &&
+          token.kind == Word &&
+          (first.kind != Open || tokens.length() % 3 == 0)
+        ) ||
+        (token.kind == Open && (last == Word || last == Close))
+      ) {
       tokens.push({ ..token, kind: Comma, text: "", quoted: false, })
     }
     if tokens.length() >= cap {
@@ -359,6 +381,7 @@ fn parse_record_tokens(
   input : Array[Token],
   budget : FormatBudget,
   depth : Int32,
+  scope : DateContext,
 ) -> Record raise ArffError {
   if depth > 16 {
     raise Limit("relational nesting exceeds 16")
@@ -381,7 +404,7 @@ fn parse_record_tokens(
   }
   let first = tokens[0]
   if first.kind == Open {
-    return sparse_record(attributes, tokens, weight, budget, depth)
+    return sparse_record(attributes, tokens, weight, budget, depth, scope)
   }
   let values = []
   let mut i = 0
@@ -389,14 +412,16 @@ fn parse_record_tokens(
     if i >= tokens.length() {
       raise Syntax(first.line, first.column, "record has too few cells")
     }
-    values.push(parse_cell(attributes[column], tokens[i], budget, depth))
+    values.push(
+      parse_cell(attributes[column], tokens[i], budget, depth, scope, column),
+    )
     i += 1
     if column + 1 < attributes.length() {
       if i >= tokens.length() || tokens[i].kind != Comma {
         raise Syntax(
           first.line,
           first.column,
-          "comma or tab required between cells",
+          "comma or whitespace required between cells",
         )
       }
       i += 1
@@ -425,10 +450,11 @@ struct Reader {
 ///|
 pub fn Reader::new(
   source : String,
+  weights? : AttributeWeights,
   limits~ : Limits = Limits::default(),
 ) -> Reader raise ArffError {
   let scanner = Scanner::new(source, limits~)
-  let schema = parse_header(scanner, limits)
+  let schema = parse_header(scanner, limits, weights)
   {
     schema,
     scanner,
@@ -441,18 +467,23 @@ pub fn Reader::new(
 ///|
 pub fn parse(
   source : String,
+  weights? : AttributeWeights,
   limits~ : Limits = Limits::default(),
 ) -> Dataset raise ArffError {
-  let reader = Reader::new(source, limits~)
+  // Whole-file parsing is transactional. A failing row must not poison the
+  // caller's metadata destination when they retry with corrected input.
+  let pending = weights.map(fn(_) { AttributeWeights::new() })
+  let reader = Reader::new(source, weights?=pending, limits~)
   let rows = []
   while reader.next() is Some(row) {
     rows.push(row)
   }
   let schema = reader.schema()
-  {
-    schema,
-    rows: resolve_dictionary_zero(schema.attributes, rows, reader.budget),
+  let resolved = resolve_dictionary_zero(schema.attributes, rows, reader.budget)
+  if pending is Some(tree) {
+    tree.commit(weights)
   }
+  { schema, rows: resolved, }
 }
 
 ///|
@@ -477,6 +508,14 @@ pub fn Reader::next(self : Reader) -> Record? raise ArffError {
       None
     }
     Some(tokens) =>
-      Some(parse_record_tokens(self.schema.attributes, tokens, self.budget, 0))
+      Some(
+        parse_record_tokens(
+          self.schema.attributes,
+          tokens,
+          self.budget,
+          0,
+          self.budget.dates,
+        ),
+      )
   }
 }

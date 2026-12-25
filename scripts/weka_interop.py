@@ -21,6 +21,43 @@ def quote(s):
     return "'" + s.replace('\\', '\\\\').replace("'", "\\'").replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') + "'"
 
 def fixtures():
+    # Header weights, read-order-dependent zone aliases and token boundaries.
+    yield "@relation r\n@attribute d date \"yyyy-MM-dd HH:mm z\"\n@data\n'2020-01-01 00:00 China Standard Time'\n'2020-01-01 00:00 CST'\n"
+    yield "@relation r\n@attribute d date \"yyyy-MM-dd z\"\n@data\n'2024-01-01 China Standard Time'\n'2024-01-01 CST'\n"
+    yield "@relation r\n@attribute d date \"yyyy-MM-dd z\"\n@data\n'2024-01-01 India Standard Time'\n'2024-01-01 IST'\n"
+    yield "@relation r\n@attribute d date \"yyyy-MM-dd z\"\n@data\n'2024-01-01  PST'\n"
+    yield "@relation r\n@attribute d date \"yyyy-MM-dd z\"\n@data\n'2024-01-01  China Standard Time'\n"
+    yield "@relation r\n@attribute d date \"yyyy-MM-dd HH:mm:ss Z\"\n@data\n'2024-01-01 08:20:00  +0800'\n"
+    yield "@relation r\n@attribute d date \"yyyy-MM-dd HH:mm:ss XXX\"\n@data\n'2024-01-01 08:20:00  +08:00'\n"
+    yield "@relation r\n@attribute d date \"yyyy-MM-dd z\"\n@data\n'2024-07-01 China Standard Time'\n'2024-07-01 CST'\n"
+    yield "@relation r\n@attribute d date \"yyyy-MM-dd z\"\n@data\n'2024-01-01 China Standard Time'\n'2024-01-01 GMT+02:00'\n'2024-01-01 CST'\n"
+    yield "@relation r\n@attribute d date \"yyyy-MM-dd z\"\n@data\n'2024-01-01 China Standard Time'\n?\n{0 '2024-01-01 CST'}\n"
+    yield "@relation r\n@attribute x numeric {2.5}\n@data\n7,{3}\n"
+    yield "@relation r\n@attribute x {on,off} {3}\n@data\non\n"
+    yield "@relation r\n@attribute x date \"yyyy-MM-dd\" {0.5}\n@data\n2024-12-01\n"
+    yield "@relation r\n@attribute x string {1.5}\n@data\n'hello'\n"
+    yield "@relation r\n@attribute x numeric\n@attribute y numeric\n@data\n1 2\n"
+    yield "@relation r\n@attribute x numeric\n@data\n43 {2.5}\n"
+    yield "@relation r\n@attribute x numeric\n@data\n43\t{2.5}\n"
+    yield "@relation r\n@attribute x numeric\n@data\n{+0 1}\n"
+    yield "@relation r\n@attribute x numeric\n@attribute y numeric\n@data\n{0 5\t1 6}\n"
+    yield "@relation r\n@attribute x numeric\n@data\n{０ 1}\n"
+    yield "@relation r\n@attribute x {zero\tone\ttwo}\n@data\none\n"
+    yield "@relation r\n@attribute x numeric\n@attribute y numeric\n@data\n1\t2\t{2.5}\n"
+    yield "@relation r\n@attribute x numeric\n@data\n{0 43}\t{2.5}\n"
+    yield "@relation r\n@attribute x string\n@attribute y string\n@data\n'hello world' 'two words'\n"
+    yield "@relation r\n@attribute bag relational\n@attribute d date 'yyyy-MM-dd z'\n@end bag\n@data\n\"'2024-01-01 India Standard Time'\"\n\"'2024-01-01 IST'\""
+    yield "@relation r\n@attribute bag relational {2.5}\n@attribute i numeric\n@end bag\n@data\n1"
+    yield "@relation r\n@attribute bag relational\n@attribute i numeric {2.5}\n@end bag\n@data\n1"
+    yield "@relation r\n@attribute x numeric {NaN}\n@data\n7,{3}\n"
+    yield "@relation r\n@attribute x numeric {-2}\n@data\n7,{3}\n"
+    yield "@relation r\n@attribute x numeric {Infinity}\n@data\n7,{3}\n"
+    yield "@relation r\n@attribute x numeric {-Infinity}\n@data\n7,{3}\n"
+    yield "@relation r\n@attribute x numeric {0}\n@data\n7,{3}\n"
+    yield "@relation r\n@attribute x numeric {0x1p3}\n@data\n7,{3}\n"
+    yield "@relation r\n@attribute x numeric\n@data\n{-0 1}\n"
+    yield "@relation r\n@attribute x date 'yyyy-MM-dd z'\n@attribute y date 'yyyy-MM-dd z'\n@data\n'2024-01-01 China Standard Time','2024-01-01 CST'\n'2024-01-01 CST','2024-01-01 CST'\n"
+
     # Outside quotes a backslash is ordinary, even before a separator.
     text = "@relation lex\n@attribute s string\n@data\n"
     yield text + "C:\\temp\\new\nab\\q\nab\\101\n\\folder\n{0 C:\\tmp}\n"
@@ -130,16 +167,21 @@ fn same_rows(attributes : Array[@arff.Attribute], actual : Array[@arff.Record], 
   }
   true
 }
-fn attrs(attributes : Array[@arff.Attribute]) -> Json {
+fn attrs(attributes : Array[@arff.Attribute], weights : @arff.AttributeWeights) -> Json {
   Json::array(attributes.map(fn(a) {
     let kind = match a.kind {
       @arff.Numeric => Json::string("numeric")
       @arff.Text => Json::string("string")
       @arff.Date(p) => Json::array([Json::string("date"), Json::string(p)])
       @arff.Nominal(labels) => Json::array([Json::string("nominal"), Json::array(labels.map(Json::string))])
-      @arff.Relational(children) => Json::array([Json::string("relation"), attrs(children)])
+      @arff.Relational(children) => Json::array([Json::string("relation"), attrs(children, weights.children.get(a.name).unwrap_or(@arff.AttributeWeights::new()))])
     }
-    Json::array([Json::string(a.name), kind])
+    let w = weights.by_name.get(a.name).unwrap_or(1.0)
+    let weight = if w.is_nan() { Json::string("NaN") }
+      else if w == @double.infinity { Json::string("Infinity") }
+      else if w == @double.neg_infinity { Json::string("-Infinity") }
+      else { Json::number(w) }
+    Json::array([Json::string(a.name), kind, weight])
   }))
 }
 fn rows(records : Array[@arff.Record]) -> Json {
@@ -166,9 +208,11 @@ fn rows(records : Array[@arff.Record]) -> Json {
 fn main {
   let sources = [SOURCES]
   for source in sources {
-    let d = @arff.parse(source) catch { _ => panic() }
+    let weights = @arff.AttributeWeights::new()
+    let d = @arff.parse(source,weights~) catch { _ => panic() }
     // UTF-8 single-byte chunks verify actual incremental delivery against whole input.
-    let reader = @arff.StreamReader::new() catch { _ => panic() }
+    let streamed_weights = @arff.AttributeWeights::new()
+    let reader = @arff.StreamReader::new(weights=streamed_weights) catch { _ => panic() }
     let streamed : Array[@arff.Record] = []
     for byte in @utf8.encode(source) {
       reader.feed_utf8([byte], fn(row) { streamed.push(row) }) catch { _ => panic() }
@@ -176,17 +220,17 @@ fn main {
     reader.finish(fn(row) { streamed.push(row) }) catch { _ => panic() }
     assert_true(same_rows(d.schema.attributes, streamed, d.rows)) catch { _ => panic() }
     // Also exercise an immediate sparse relay before dictionary resolution.
-    let relay = @arff.write_sparse({schema: d.schema, rows: streamed}) catch { _ => panic() }
-    assert_eq(@arff.parse(relay) catch { _ => panic() }, d) catch { _ => panic() }
+    let relay = @arff.write_sparse({schema: d.schema, rows: streamed},weights=streamed_weights) catch { _ => panic() }
+    assert_eq(@arff.parse(relay,weights=@arff.AttributeWeights::new()) catch { _ => panic() }, d) catch { _ => panic() }
     println("@@SEM@@")
-    println(Json::array([Json::string(d.schema.relation), attrs(d.schema.attributes), rows(d.rows)]).stringify())
+    println(Json::array([Json::string(d.schema.relation), attrs(d.schema.attributes, weights), rows(d.rows)]).stringify())
     for sparse in [false, true] {
       let text = StringBuilder()
-      let writer = @arff.StreamWriter::new(d.schema, fn(s) { text.write_string(s) }, sparse~) catch { _ => panic() }
+      let writer = @arff.StreamWriter::new(d.schema, fn(s) { text.write_string(s) }, sparse~, weights~) catch { _ => panic() }
       for row in d.rows { writer.write(row) catch { _ => panic() } }
       writer.finish() catch { _ => panic() }
       let result = text.to_string()
-      assert_eq(@arff.parse(result) catch { _ => panic() }, d) catch { _ => panic() }
+      assert_eq(@arff.parse(result,weights=@arff.AttributeWeights::new()) catch { _ => panic() }, d) catch { _ => panic() }
       println("@@ARFF@@")
       println(result)
     }

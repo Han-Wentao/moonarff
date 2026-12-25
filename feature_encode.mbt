@@ -27,6 +27,7 @@ pub fn encode_features(
   limits~ : Limits = Limits::default(),
 ) -> FeatureBatch raise ArffError {
   validate(data, limits~)
+  validate_schema(plan.schema, limits~)
   compatible_features(plan, data.schema)
   let width = plan.width()
   if width > limits.max_attributes ||
@@ -94,7 +95,7 @@ pub fn validate_features(
   batch : FeatureBatch,
   limits~ : Limits = Limits::default(),
 ) -> Unit raise ArffError {
-  limits.check()
+  validate_schema(plan.schema, limits~)
   let width = plan.width()
   if width > limits.max_attributes ||
     batch.values.length() > limits.max_rows ||

@@ -29,7 +29,7 @@ struct Scanner {
   mut line : Int32
   mut column : Int32
   max_token : Int32
-  mut leading_tab : Bool
+  mut leading_space : Bool
 }
 
 ///|
@@ -51,7 +51,7 @@ pub fn Scanner::new(
     line: 1,
     column: 1,
     max_token: limits.max_token,
-    leading_tab: false,
+    leading_space: false,
   }
 }
 
@@ -86,13 +86,11 @@ fn delimiter(c : Char) -> Bool {
 
 ///|
 pub fn Scanner::next(self : Scanner) -> Token raise ArffError {
-  self.leading_tab = false
+  self.leading_space = false
   while self.pos < self.chars.length() {
     let c = self.chars[self.pos]
     if horizontal(c) {
-      if c == '\t' {
-        self.leading_tab = true
-      }
+      self.leading_space = true
       ignore(self.take())
       continue
     }

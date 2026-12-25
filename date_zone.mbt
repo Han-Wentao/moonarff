@@ -733,6 +733,25 @@ fn date_named_zone(
 }
 
 ///|
+fn offset_digits(
+  text : String,
+  pos : Int32,
+  width : Int32,
+) -> Int32 raise ArffError {
+  if width < 1 || pos > text.length() - width {
+    raise Invalid("timezone offset digits required")
+  }
+  let mut value = 0
+  for i in pos..<(pos + width) {
+    if text[i] < 48 || text[i] > 57 {
+      raise Invalid("timezone offset requires ASCII digits")
+    }
+    value = value * 10 + (text[i].to_int() - 48)
+  }
+  value
+}
+
+///|
 fn date_parse_zone(
   text : String,
   start : Int32,
@@ -762,12 +781,12 @@ fn date_parse_zone(
           pos - begin < 2 {
       pos += 1
     }
-    let hour = date_digits(text, begin, pos - begin)
+    let hour = offset_digits(text, begin, pos - begin)
     if pos >= text.length() || text[pos] != 58 {
       raise Invalid("GMT offset requires colon")
     }
     pos += 1
-    let minute = date_digits(text, pos, 2)
+    let minute = offset_digits(text, pos, 2)
     pos += 2
     if hour > 23 || minute > 59 {
       raise Invalid("invalid timezone offset")
@@ -790,7 +809,7 @@ fn date_parse_zone(
   if text[pos] == 43 || text[pos] == 45 {
     let sign = if text[pos] == 45 { -1 } else { 1 }
     pos += 1
-    let hour = date_digits(text, pos, 2)
+    let hour = offset_digits(text, pos, 2)
     pos += 2
     let mut minute = 0
     if field != 'X' || count >= 2 {
@@ -800,7 +819,7 @@ fn date_parse_zone(
         }
         pos += 1
       }
-      minute = date_digits(text, pos, 2)
+      minute = offset_digits(text, pos, 2)
       pos += 2
     }
     if hour > 23 || minute > 59 {

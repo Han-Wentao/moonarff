@@ -2,6 +2,7 @@
 /// Push parser retaining only a bounded header and current logical record.
 /// Records are delivered synchronously; caller backpressure requires no row queue.
 struct StreamReader {
+  weights : AttributeWeights?
   limits : Limits
   budget : FormatBudget
   mut header : BoundedText
@@ -24,11 +25,13 @@ struct StreamReader {
 
 ///|
 pub fn StreamReader::new(
+  weights? : AttributeWeights,
   limits~ : Limits = Limits::default(),
 ) -> StreamReader raise ArffError {
   limits.check()
   {
     limits,
+    weights,
     budget: FormatBudget::new(limits),
     header: BoundedText::new(limits.max_input),
     line: BoundedText::new(limits.max_input),
@@ -92,14 +95,26 @@ fn StreamReader::emit_line(
       }
       let first = scanner.next()
       if first.kind == Word && !first.quoted && keyword(first.text) == "@data" {
-        let schema = read_schema(self.header.to_string(), limits=self.limits)
+        let schema = read_schema(
+          self.header.to_string(),
+          weights?=self.weights,
+          limits=self.limits,
+        )
         self.schema = Some(schema)
         self.header = BoundedText::new(self.limits.max_input)
       }
     }
     Some(schema) =>
       if read_record_tokens(scanner, self.limits) is Some(tokens) {
-        emit(parse_record_tokens(schema.attributes, tokens, self.budget, 0))
+        emit(
+          parse_record_tokens(
+            schema.attributes,
+            tokens,
+            self.budget,
+            0,
+            self.budget.dates,
+          ),
+        )
       }
   }
   self.line_number += self.continuations + 1
@@ -297,12 +312,13 @@ pub fn StreamWriter::new(
   schema : Schema,
   sink : (String) -> Unit raise ArffError,
   sparse~ : Bool = false,
+  weights? : AttributeWeights,
   limits~ : Limits = Limits::default(),
 ) -> StreamWriter raise ArffError {
   validate_schema(schema, limits~)
   let snapshot = copy_schema(schema)
   let header = BoundedText::new(limits.max_input)
-  write_header(snapshot, header, limits)
+  write_header(snapshot, header, limits, weights)
   sink(header.to_string())
   {
     schema: snapshot,

@@ -1,8 +1,8 @@
 # MoonARFF
 
-MoonARFF 是用 MoonBit 实现的 ARFF 格式库，供数据接入服务、Weka 工作流和多实例学习工具使用。它支持密集与稀疏记录、日期、嵌套关系、实例权重和分块 UTF-8 读写。运行时不依赖 Java、Python 或 Weka。
+MoonARFF 是用 MoonBit 实现的 ARFF 格式库，供数据接入服务、Weka 工作流和多实例学习工具使用。它支持密集与稀疏记录、日期、嵌套关系、属性与实例权重和分块 UTF-8 读写。运行时不依赖 Java、Python 或 Weka。
 
-本源码版本为 0.2.12。修复未引用反斜杠、跨块续行、独立数据源字典隔离及方差溢出边界，支持密集行 TAB 分隔，强化写出与特征矩阵校验。公开函数签名不变。
+本源码版本为 0.2.13。修复跨行时区缩写可能产生错误时间戳的问题，增加属性权重的显式读写，并统一严格预算下的特征校验。
 
 **最终目标是完整兼容 Weka ARFF 格式，包括日期格式及其他必要语义。** 当前版本按可核验的兼容矩阵逐步交付，让 MoonBit 程序保留模式、缺失值、日期时间戳、关系值和权重，再交给下游处理；尚未覆盖的格式语义仍在目标内。列变换、统计和特征编码是辅助功能。英文时区名称解析使用 Java 17.0.2/tzdb 2021e 历史规则，并由 618 个名称、31,500 个独立 Weka 日期/转换/重复字段探针交叉核验；该矩阵不等于所有格式和 locale 的穷尽证明。当前覆盖、已知边界与验收方法见 [格式兼容矩阵](docs/compatibility.md)。
 
@@ -15,7 +15,7 @@ MoonARFF 是用 MoonBit 实现的 ARFF 格式库，供数据接入服务、Weka 
 ```sh
 moon new arff_consumer
 cd arff_consumer
-moon add Han-Wentao/moonarff@0.2.12
+moon add Han-Wentao/moonarff@0.2.13
 ```
 
 在使用它的包的 `moon.pkg` 中添加：
@@ -45,22 +45,25 @@ moon run . --target js
 
 ## 格式支持
 
-| 能力 | 0.2.12 交付行为（含 0.2.6 日期修复） |
+| 能力 | 0.2.13 交付行为（含 0.2.6 日期修复） |
 | --- | --- |
 | Numeric / Real / Integer | Weka 数值语法及 Double 表示；密集与稀疏读写，保留负零；NaN 数值按缺失处理 |
 | Nominal | 有序声明域，未观察到的类别也保留；字面量 `'?'` 与缺失不同 |
 | String | 引号与转义后的文本；有具体值时稀疏输出显式写出 |
 | Date | 默认格式或显式数值／英文文本日期格式；保存 UTC epoch 毫秒，见下节 |
 | Relational | 嵌套属性声明、匹配的 `@end`、嵌套行与权重；空关系和缺失关系不同 |
+| 属性权重 | 各类型 `@attribute` 声明末尾的 `{weight}`，包括关系属性和子列；通过 `weights=` 参数读写 |
 | 实例权重 | 密集及稀疏行尾 `,{weight}`；默认 1，支持零、负数、小数及 Weka 可表示的无穷权重 |
 | 稀疏默认值 | 省略 Numeric 为 0、Nominal 为首项、Date 为 epoch 0；显式 `?` 为缺失 |
 | 文本／关系省略 | 以 `Cell::DictionaryZero` 表示 Weka 属性字典索引 0；全量解析在后续字典值出现时解析早先引用，增量接口即时回调该显式未解析值；收集完流式记录后，可用 `resolve_dictionary_defaults(schema, rows)` 解析并取得副本；未解析引用在稀疏写出时保留省略（含关系子记录），密集写出无法解析时明确报错 |
 | 增量输入 | `StreamReader::feed` 接收文本块；`feed_utf8` 可在任意字节边界分块 |
 | 增量输出 | `StreamWriter` 立即写头，每次 `write` 生成并交给 sink 一行 |
 
-支持大小写不敏感的指令、两种引号、百分号注释和 CRLF/CR/LF。密集数据的列可用逗号或 TAB 分隔，TAB 连续出现不会隐式补缺失值；缺失必须写 `?`。未引用的 `C:\temp\new` 保留反斜杠，只有引号内才解释转义。引号内的反斜杠可转义一个实际 LF 或单独的 CR，跨输入块仍是一条记录；反斜杠加实际 CRLF 不是单字符续行，按未闭合引号报错。跨平台建议使用字面转义 `\n`。实例权重属于交换数据，保留负权重并不表示下游机器学习算法接受它。
+支持大小写不敏感的指令、两种引号、百分号注释和 CRLF/CR/LF。密集列、稀疏项、类别及行末权重可用逗号或水平空白分隔，含空格的值须加引号。稀疏索引接受 `+0` 和全角十进制数字，仍须非负、递增且不越界。与 Weka 不同，拒绝冗余逗号（如 `1,,2`、`42,`、`{a,,b}`），以免空列被意外跳过。缺失必须写 `?`。未引用的 `C:\temp\new` 保留反斜杠，只有引号内才解释转义。引号内的反斜杠可转义一个实际 LF 或单独的 CR，跨输入块仍是一条记录；反斜杠加实际 CRLF 不是单字符续行，按未闭合引号报错。跨平台建议使用字面转义 `\n`。实例权重属于交换数据，保留负权重并不表示下游机器学习算法接受它。
 
 ### Date 语义与兼容边界
+
+和 Weka 一样，同一读取器、同一路径下的日期列会优先用上一次命名时区解释有歧义的缩写。`China Standard Time` 之后的 `CST` 仍指中国标准时间；缺失值或数值偏移不会改变该选择。其他列、其他读取器及单次 `parse_date` 不共享这一状态。时区前可有空格或 TAB，偏移量只接受 ASCII 数字。
 
 `AttributeType::Date(pattern)` 对应 `Cell::DateValue(epoch_ms)`。未写日期格式时采用 `yyyy-MM-dd'T'HH:mm:ss`。无时区字段按 UTC 解释，避免依赖运行机器的本地时区；有数值偏移时按偏移转换为 epoch 毫秒。写出优先使用 UTC；如果模式带时区而 UTC 写回无法还原原时间戳，则尝试能保留该时间戳的固定偏移。例如 `yyyy-MM-dd XXX` 下，`2024-01-01 +08:00` 不能直接改写为前一天的 UTC 日期。
 
@@ -111,6 +114,30 @@ assert_eq(count, 2) catch { _ => panic() }
 - `StreamWriter::new(schema, sink, sparse=true)` 立即发送头部；`write(row)` 验证完整的当前记录后，立即将一行字符串交给 sink；`finish()` 结束写入。文件句柄、字节编码、刷新和关闭由 sink 负责。
 - 读写器遇到解析／校验／回调错误后进入失败状态；不支持重入。错误前已成功交付的记录或传输片段不会回滚，调用方应按需要使用事务或临时文件。
 
+### 属性权重与实例权重
+
+Weka 把属性权重写在 `@attribute` 行末，例如 `@attribute x numeric {2.5}`。它描述列，和数据行末的实例权重互不影响。使用下面的写法把两者都保留下来：
+
+```moonbit
+fn main {
+  let src = "@relation r\n@attribute x numeric {2.5}\n@data\n7,{3}\n"
+  let weights = @arff.AttributeWeights::new()
+  let data = @arff.parse(src, weights~) catch { _ => panic() }
+  assert_eq(weights.by_name["x"], 2.5) catch { _ => panic() }
+  assert_eq(data.rows[0].weight, 3.0) catch { _ => panic() }
+  let text = @arff.write_sparse(data, weights~) catch { _ => panic() }
+  let copied = @arff.AttributeWeights::new()
+  let back = @arff.parse(text, weights=copied) catch { _ => panic() }
+  assert_eq(copied.by_name["x"], 2.5) catch { _ => panic() }
+  assert_eq(back, data) catch { _ => panic() }
+  println("attribute 2.5, instance 3")
+}
+```
+
+每次读取传入新的空树。`by_name` 未列出的权重为 1；关系子列用 `weights.children["bag"].by_name["x"]`，不是按点号拆分列名。`parse` 在整份数据成功后提交权重，`read_schema`、`Reader::new` 和 `StreamReader::new` 在头部通过检查后提交。没有提供接收树时，非默认属性权重报 `Unsupported`，不会悄悄忽略。
+
+权重树独立于 `Dataset`。`write`、`write_sparse` 和 `StreamWriter::new` 需显式传回它；不传时按全部列权重为 1 输出。列重排按名称匹配；重命名、投影或合并时请自行同步权重树，写出会拒绝不存在的路径。库的统计与特征变换不会自动应用属性权重。
+
 ## 五个完整工作流
 
 ```sh
@@ -143,11 +170,13 @@ moon run examples/relational --target js
 
 ## 资源预算与诊断
 
+复用特征计划时按本次 `limits` 重新校验训练模式，包括关系名、列名和未出现在本批数据中的类别。编码、解码、验证与两种 CSV 导出均遵守该约束。
+
 默认 `Limits`：16,777,216 个输入／输出 UTF-16 单元、4,096 个属性、100,000 条记录、1,000,000 个展开单元格、1,048,576 个解码词元单元。嵌套属性／记录／单元格计入共享总量；稀疏行也按展开宽度计费。另有输入 256 Mi 单元、属性 65,536、词元 16 Mi 单元的硬上限。
 
 完整字符串 `parse`/`write` 的 `max_input` 限制整份文档；流式接口将它用于**完整头部和每条逻辑记录的上限**，累计输入可以更长，但累计记录／单元格仍受全局预算约束。流式读取按原始头部的 UTF-16 单元计量，包含 `@data` 行实际存在的行结束符（CRLF 计两个，EOF 不补换行），读写双方都不把最终行分隔符计入数据记录，续行中的换行则计入。写出时 `max_token` 也约束格式化后的数值、权重、日期和模式；规范化后的文本比原词元长时可能返回 `Limit`，不会把失败行交给 sink。关系默认值回填会为每条记录深复制子记录，新增的各层子记录和单元格同样消耗预算，超过限制抛出 `Limit`。单个关系值需要在当前父记录内完整解码；不是对子关系值字节级懒解析。单个转义词元会使用与其长度成比例的临时内存。
 
-`ArffError` 区分 `Syntax(line,column,message)`、`Invalid`、`Limit`、`Unsupported`。词法位置按 Unicode 标量从 1 计数，长度预算按 UTF-16 单元；语义错误不一定附位置。不自动剥离 BOM。引号内的未知转义按 Weka 行为保留反斜杠后的字符，例如 `\q` 解码为 `q`；数值解析覆盖 Weka 3.8.6 的 NaN/Infinity、Java 后缀、十六进制浮点、外围空白和指数溢出语义（NaN 数值视为缺失，NaN 实例权重按 Weka 归一为 1）。属性级权重不是 ARFF 文本语义；格式兼容差异按兼容矩阵继续推进。Weka Java 对象序列化、训练、插补和 DataFrame 查询不属于 ARFF 格式库目标；项目没有未经实测的性能承诺。
+`ArffError` 区分 `Syntax(line,column,message)`、`Invalid`、`Limit`、`Unsupported`。词法位置按 Unicode 标量从 1 计数，长度预算按 UTF-16 单元；语义错误不一定附位置。不自动剥离 BOM。引号内的未知转义按 Weka 行为保留反斜杠后的字符，例如 `\q` 解码为 `q`；数值解析覆盖 Weka 3.8.6 的 NaN/Infinity、Java 后缀、十六进制浮点、外围空白和指数溢出语义（NaN 数值视为缺失，NaN 实例权重按 Weka 归一为 1）。属性权重与实例权重分开保存；格式兼容差异按兼容矩阵继续推进。Weka Java 对象序列化、训练、插补和 DataFrame 查询不属于 ARFF 格式库目标；项目没有未经实测的性能承诺。
 
 ## 验证与 Weka 互操作
 
@@ -168,7 +197,7 @@ python scripts/date_semantics.py
 python scripts/date_zone_semantics.py
 ```
 
-当前版本的测试覆盖核心格式、变换、嵌套预算、日期、权重、流式错误和跨块边界。LIAC-ARFF 对照保留 120 份数值／类别／文本输入、240 份密集／稀疏输出。Weka 3.8.6 对照由真实 Java 执行：197 份自建样本加 197 份 Weka 写出的输入，验证 788 份密集／稀疏输出及 394 份流式记录回填前的稀疏转写，直接核对内部日期 epoch、权重、嵌套模式及值；日期样本包括英文月份／星期、年内日序、月内周与星期序号、12／24 小时制、AM/PM、文本字段相邻数字及历法切换。脚本同时比较 Weka 的完整／增量解析，并对 MoonARFF 逐字节输入和逐记录输出做一致性检查。
+当前版本的测试覆盖核心格式、变换、嵌套预算、日期、权重、流式错误和跨块边界。LIAC-ARFF 对照保留 120 份数值／类别／文本输入、240 份密集／稀疏输出。Weka 3.8.6 对照由真实 Java 执行：232 份自建样本加 232 份 Weka 写出的输入，验证 928 份密集／稀疏输出及 464 份流式记录回填前的稀疏转写，直接核对内部日期 epoch、权重、嵌套模式及值；日期样本包括英文月份／星期、年内日序、月内周与星期序号、12／24 小时制、AM/PM、文本字段相邻数字及历法切换。脚本同时比较 Weka 的完整／增量解析，并对 MoonARFF 逐字节输入和逐记录输出做一致性检查。
 
 两个差分脚本都在临时副本构建，不改项目。CI 在 js、wasm-gc 执行两类独立对照，并覆盖四目标检查／构建、四个可执行目标的测试、618 组独立精确有理数统计对照和五个示例、接口及格式一致性。样本是确定性合成数据；这些结果证明所列场景的互操作，不代表全部 Weka 文件或所有日期配置均兼容。完整 Weka ARFF 格式与日期语义兼容仍是交付目标，未支持能力须按兼容矩阵逐项补齐和验证。
 

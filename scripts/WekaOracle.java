@@ -34,7 +34,7 @@ public class WekaOracle {
         for(int i=0;i<a.numValues();i++)labels.add(q(a.value(i)));
         kind="[\"nominal\","+labels+"]";
       } else kind=q(a.isNumeric()?"numeric":"string");
-      out.add("["+q(a.name())+","+kind+"]");
+      out.add("["+q(a.name())+","+kind+","+a.weight()+"]");
     }
     return out.toString();
   }
