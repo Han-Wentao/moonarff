@@ -70,9 +70,20 @@ def fixtures():
         values = [rng.randint(-1000000, 1000000) / 128.
                   for _ in range(rng.randint(2, 100))]
         cases.extend([values, list(reversed(values))])
+    # Exact zero, opposite signs and residuals far below one input ULP.
+    for terms in ([45e15, -14e15, -31e15], [3e20, -2e20, -1e20],
+                  [1e150, -1e150], [2e16, -1e16, -1e16]):
+        for extra in ([], [1.], [-1.], [5e-324, None], [1e-150, -1., 1.]):
+            values = terms + extra
+            cases.extend([values, list(reversed(values)), values[1:] + values[:1]])
+    # Exercise every 32-bit accumulation boundary and the subnormal range.
+    for exponent in range(-1074, 504, 16):
+        x = math.ldexp(1.9999999999999998, exponent)
+        cases.extend([[x, -x, x / 2., None], [x, 5e-324, -x, 1e-323]])
     for values in cases:
         yield values, False
     for values in [[0., 1., None], [1700000000000., 1700000000001., 1700000000002.],
+                   [45e14, -14e14, -31e14, 1., None],
                    [9007199254740989., 9007199254740990., 9007199254740991.]]:
         yield values, True
 
@@ -121,9 +132,8 @@ def case_source(index, values, date):
                 return '      assert_eq(s.%s, Some(%s))\n' % (field, number(expected))
             return ('      assert_true((s.%s.unwrap() - %s).abs() <= %s)\n'
                     % (field, number(expected), number(tolerance)))
-        # Mean error is measured in input ULPs, not relative to a near-zero
-        # mean. Variance has a tight relative bound + subnormal rounding.
-        mean_tol = max([ulp(x) for x in present] or [5e-324]) * 4
+        # Compare to the correctly rounded Fraction, not an input-scale
+        # tolerance that can miss sign reversals during cancellation.
         var_tol = None if variance == 0 or (variance is not None and variance > 1.79769e308) else (max(abs(variance) * 2e-13, 5e-324 * 4)
                                             if variance is not None else None)
         body = '''  match profile(data).columns[0] {
@@ -136,7 +146,7 @@ def case_source(index, values, date):
 ''' % (len(present), len(values) - len(present),
        check('minimum', min(present) if present else None),
        check('maximum', max(present) if present else None),
-       check('mean', mean, mean_tol), check('sample_variance', variance, var_tol))
+       check('mean', mean), check('sample_variance', variance, var_tol))
     return '///|\ntest "exact rational profile %d" {\n%s%s}\n' % (index, setup, body)
 
 

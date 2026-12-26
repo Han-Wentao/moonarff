@@ -113,11 +113,13 @@ fn numeric_summary(
     minimum / 2.0 + maximum / 2.0
   }
   let scale = (minimum - center).abs().max((maximum - center).abs())
+  let bins = FixedArray::make(66, 0L)
   let mut sum = 0.0
   let mut correction = 0.0
   for row in rows {
     match row.values[index] {
       Number(x) | DateValue(x) => {
+        add_mean_term(bins, x)
         let (next, error) = profile_sum_add(
           sum,
           correction,
@@ -130,7 +132,9 @@ fn numeric_summary(
     }
   }
   let normalized_mean = (sum + correction) / count.to_double()
-  let mean = center + scale * normalized_mean
+  // Keep the scaled center for variance only: undoing the shift can
+  // erase the entire mean when large terms have opposite signs.
+  let mean = rounded_mean(bins, count)
   // Recenter in a second pass, rather than subtracting raw moments or using
   // products of two differently rounded online means. Normalization avoids
   // overflowing a sum of squares when the final sample variance is finite.

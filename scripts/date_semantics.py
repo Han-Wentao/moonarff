@@ -71,6 +71,21 @@ add('yyyy-MM-dd HH:mm:ss.SSS',[
     '2024-02-29 -0:-0:-0.-0',
     '2024-02-29 佟佗:伲伽:佶佴.侑侉侃',
 ])
+# Adjacent numeric fields have a maximum width measured BEFORE skipping
+# padding. Cover white space on either side, short reads and invalid splits.
+add('yyyyMMdd', ['2024 112','2024 229','2024 102','20240102','2024 0102',
+                 '2024 122','2024 129','2024 110','2024 101','2024 203',
+                 '20241 12','2024  12','2024 １１２','2024 1','2024 230'])
+add('yyyy-MM-dd HHmmss', ['2024-01-01 '+t for t in
+    [' 13015',' 93000',' 10001','013015','11 102','11  02','-00102']])
+for pad in [' ', '\t']:
+    for pattern, parts in [('yyyyMMdd',['2024','02','29']), ('yyyyLLdd',['2024','12','01']),
+                           ('yyyyDDD',['2024','060']), ('YYYYwwu',['2024','09','4']),
+                           ('HHmmssSSS',['13','11','09','567']), ('kkmmss',['24','05','30']),
+                           ('hhmmss',['11','25','30']), ('KKmmss',['00','59','59'])]:
+        for i,part in enumerate(parts):
+            for replacement in [pad+part, pad+part[1:], part[:1]+pad+part[1:]]:
+                add(pattern,[''.join(parts[:i]+[replacement]+parts[i+1:])])
 # Cross-field SimpleDateFormat tokenization: every calendar year/month/day width
 # family and 12/24-hour clock family is exercised in real date patterns.
 for year_field,year_value in [('y','2024'),('yy','24'),('yyyy','2024'),('yyyyy','02024')]:

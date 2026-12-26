@@ -502,3 +502,54 @@ test "date calendar covers Java long millisecond endpoints" {
     },
   )
 }
+
+///|
+test "adjacent numeric fields include padding in their width" {
+  for
+    (text, expected) in [
+      ("2024 112", 1705017600000.0),
+      ("2024 229", 1709164800000.0),
+      ("2024\t102", 1704153600000.0),
+      ("20241 12", 1705017600000.0),
+      ("20240102", 1704153600000.0),
+      ("2024 １１２", 1705017600000.0),
+    ] {
+    assert_eq(parse_date(text, "yyyyMMdd"), expected)
+  }
+  assert_eq(
+    parse_date("2024-01-01  13015", "yyyy-MM-dd HHmmss"),
+    1704072615000.0,
+  )
+  assert_eq(
+    parse_date("2024-01-01 11 102", "yyyy-MM-dd HHmmss"),
+    1704106862000.0,
+  )
+  for text in ["2024 0102", "2024  12", "2024\t 12", "2024 1", "2024 230"] {
+    assert_true(
+      try {
+        ignore(parse_date(text, "yyyyMMdd"))
+        false
+      } catch {
+        Invalid(_) => true
+        _ => false
+      },
+    )
+  }
+}
+
+///|
+test "padded compact dates survive dense sparse and incremental round trips" {
+  let source = "@relation r\r\n@attribute d date 'yyyyMMdd'\r\n@data\r\n'2024 112'\r\n{0 '2024 229'}"
+  let data = parse(source)
+  assert_eq(data.rows[0].values[0], DateValue(1705017600000.0))
+  assert_eq(data.rows[1].values[0], DateValue(1709164800000.0))
+  let reader = StreamReader::new()
+  let rows = []
+  for ch in source {
+    reader.feed_utf8(@utf8.encode(ch.to_string()), row => rows.push(row))
+  }
+  reader.finish(row => rows.push(row))
+  assert_eq(rows, data.rows)
+  assert_eq(parse(write(data)), data)
+  assert_eq(parse(write_sparse(data)), data)
+}

@@ -369,26 +369,51 @@ fn date_decimal_digit(code : UInt16) -> Int32 {
 }
 
 ///|
-fn date_digits(
+// With adjacent numeric fields Java caps the parse at the original start
+// plus the pattern width. Padding and a sign consume that same allowance;
+// a non-digit may end the number sooner, leaving padding for the next field.
+fn date_number(
   text : String,
   start : Int32,
-  count : Int32,
-) -> Int32 raise ArffError {
-  if count < 1 || start + count > text.length() {
-    raise Invalid("truncated date field")
+  width : Int32?,
+) -> (Int32, Int32, Bool) raise ArffError {
+  let end = match width {
+    Some(n) => {
+      if n > text.length() - start {
+        raise Invalid("truncated date field")
+      }
+      start + n
+    }
+    None => text.length()
   }
+  let mut pos = start
+  while pos < end && (text[pos] == 32 || text[pos] == 9) {
+    pos += 1
+  }
+  let negative = pos < end && text[pos] == 45
+  if negative {
+    pos += 1
+  }
+  let digits = pos
   let mut value = 0
-  for i = start; i < start + count; i = i + 1 {
-    let c = date_decimal_digit(text[i])
-    if c < 0 || c > 9 {
-      raise Invalid("date field requires digits")
+  while pos < end {
+    let c = date_decimal_digit(text[pos])
+    if c < 0 {
+      break
     }
     if value > (2147483647 - c) / 10 {
       raise Invalid("date field exceeds signed 32-bit range")
     }
     value = value * 10 + c
+    pos += 1
   }
-  value
+  if pos == digits {
+    raise Invalid("date field requires digits")
+  }
+  if negative && value != 0 {
+    raise Invalid("negative date field")
+  }
+  (value, pos, !negative && pos - digits == 2)
 }
 
 ///|
@@ -524,18 +549,6 @@ fn parse_date_window(
           zone = offset
           pos += consumed
         } else {
-          // NumberFormat skips leading spaces even with adjacent numeric fields.
-          while pos < text.length() && (text[pos] == 32 || text[pos] == 9) {
-            pos += 1
-          }
-          let negative = pos < text.length() && text[pos] == 45
-          let number_start = pos
-          if negative {
-            pos += 1
-          }
-          // An adjacent field width includes a possible minus sign, as Java's
-          // obeyCount parsing limits the complete numeric token.
-          let mut width = n - (if negative { 1 } else { 0 })
           let adjacent = if index + 1 < parts.length() {
             match parts[index + 1] {
               Field(next, count) =>
@@ -551,25 +564,19 @@ fn parse_date_window(
           } else {
             false
           }
-          if !adjacent {
-            width = 0
-            while pos + width < text.length() &&
-                  date_decimal_digit(text[pos + width]) >= 0 {
-              width += 1
-            }
-            if width == 0 {
-              raise Invalid("date field requires digits")
-            }
-          }
-          let v = date_digits(text, pos, width)
-          if negative && v != 0 {
-            raise Invalid("negative date field")
-          }
-          pos += width
-          let numeric_width = pos - number_start
+          let (v, next_pos, two_digits) = date_number(
+            text,
+            pos,
+            if adjacent {
+              Some(n)
+            } else {
+              None
+            },
+          )
+          pos = next_pos
           match c {
             'Y' => {
-              ambiguous_week_year = n <= 2 && numeric_width == 2 && !negative
+              ambiguous_week_year = n <= 2 && two_digits
               week_year = if ambiguous_week_year {
                 let candidate = start_year / 100 * 100 + v
                 if candidate < start_year {
@@ -600,7 +607,7 @@ fn parse_date_window(
             }
             'y' => {
               has_calendar_year = true
-              ambiguous_year = n <= 2 && numeric_width == 2 && !negative
+              ambiguous_year = n <= 2 && two_digits
               year = if ambiguous_year {
                 let candidate = start_year / 100 * 100 + v
                 if candidate < start_year {

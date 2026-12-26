@@ -189,3 +189,41 @@ test "variance near overflow rounds both sides of a half ULP" {
     }
   }
 }
+
+///|
+test "profile preserves exact cancellation and the sign of a small remainder" {
+  for
+    (text, mean) in [
+      ("45000000000000000\n-14000000000000000\n-31000000000000000\n1", 0.25),
+      ("3e20\n-2e20\n-1e20", 0.0),
+      ("-1\n?\n-1e16\n-1e16\n2e16", -0.25),
+      ("1e150\n1\n-1e150", 1.0 / 3.0),
+    ] {
+    let d = parse("@relation r\n@attribute x numeric\n@data\n" + text + "\n")
+    for data in [d, parse(write(d)), parse(write_sparse(d))] {
+      match profile(data).columns[0] {
+        NumericProfile(s) => assert_eq(s.mean, Some(mean))
+        _ => fail("numeric summary")
+      }
+    }
+  }
+}
+
+///|
+test "profile rounds subnormal ties to even including negative underflow" {
+  for
+    (text, bits) in [
+      ("0\n5e-324", 0UL),
+      ("0\n-5e-324", 0x8000000000000000UL),
+      ("5e-324\n1e-323", 2UL),
+      ("1.0\n1.0000000000000002", 0x3ff0000000000000UL),
+      ("1.9999999999999998\n2", 0x4000000000000000UL),
+    ] {
+    let d = parse("@relation r\n@attribute x numeric\n@data\n" + text + "\n")
+    match profile(d).columns[0] {
+      NumericProfile(s) =>
+        assert_eq(s.mean.unwrap().reinterpret_as_uint64(), bits)
+      _ => fail("numeric summary")
+    }
+  }
+}
