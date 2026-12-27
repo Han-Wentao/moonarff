@@ -377,8 +377,27 @@ fn read_record_tokens(
   }
   let tokens = [first]
   let cap = limits.max_attributes * 3 + 8
+  let mut in_sparse = first.kind == Open
   while true {
-    let token = scanner.next()
+    let mut token = scanner.next()
+    // Weka treats a single comma between index and value as whitespace.
+    // Normalize only that position, not pair boundaries or the weight.
+    if in_sparse &&
+      token.kind == Comma &&
+      tokens.length() % 3 == 2 &&
+      tokens[tokens.length() - 1].kind == Word {
+      token = scanner.next()
+      if token.kind != Word {
+        raise Syntax(
+          token.line,
+          token.column,
+          "sparse value required after comma",
+        )
+      }
+    }
+    if token.kind == Close {
+      in_sparse = false
+    }
     if token.kind == Newline || token.kind == End {
       break
     }

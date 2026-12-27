@@ -21,6 +21,11 @@ def quote(s):
     return "'" + s.replace('\\', '\\\\').replace("'", "\\'").replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') + "'"
 
 def fixtures():
+    yield ("@relation separators\n@attribute n numeric\n@attribute s string\n@data\n"
+           "{0,7 1,'a,b'},{2}\n{'0' 7,1 '?' }\n{\"0\",7,1 'x'}\n{0 7,'1',?}\n")
+    yield "@relation r\n@attribute Samples relational\n@attribute z numeric\n@end samples\n@data\n'1.5'\n"
+    yield "@relation nested\n@attribute b relational\n@attribute n numeric\n@end b\n@data\n{0,\"{'0',7}\"}\n"
+    yield "@relation powers\n@attribute d date 'yyyy-MM-dd'\n@data\n2024-01-1E1\n2024-01-209E-1\n2E3-1E1-31\n"
     # Previously these inputs either changed missingness or parsed correctly
     # but failed validation, streaming export or lossless date reconstruction.
     for blank in ('\x00', '\x0b', '\x1f'):
@@ -41,6 +46,13 @@ def fixtures():
                "'1900-02-01 12:34.123 China Standard Time'\n'1900-02-01 12:34.987 HAST'\n")
     # Header weights, read-order-dependent zone aliases and token boundaries.
     yield "@relation r\n@attribute d date \"yyyy-MM-dd HH:mm z\"\n@data\n'2020-01-01 00:00 China Standard Time'\n'2020-01-01 00:00 CST'\n"
+    # Earlier zone names can shadow a later long spelling on re-read.
+    for first, second in [('EAT', 'EET'), ('Aqtau Summer Time', 'ORAT')]:
+        yield ("@relation historic\n@attribute d date 'yyyy-MM-dd z'\n@data\n"
+               f"'1900-01-02 {first}'\n?\n'1900-01-02 {second}'\n")
+    yield "@relation nested\n@attribute b relational\n@attribute d date 'yyyy-MM-dd z'\n@end b\n@data\n\"'1900-01-02 EAT'\"\n\"'1900-01-02 EET'\"\n"
+    yield "@relation dates\n@attribute d date 'yyMMdd'\n@data\n' 11225'\n' 90220'\n"
+    yield "@relation columns\n@attribute d date 'yyyy-MM-dd z'\n@attribute e date 'yyyy-MM-dd z'\n@data\n'1900-01-02 EAT','1900-01-02 EET'\n'1900-01-02 EET','1900-01-02 EAT'\n"
     yield "@relation r\n@attribute d date \"yyyy-MM-dd z\"\n@data\n'2024-01-01 China Standard Time'\n'2024-01-01 CST'\n"
     yield "@relation r\n@attribute d date \"yyyy-MM-dd z\"\n@data\n'2024-01-01 India Standard Time'\n'2024-01-01 IST'\n"
     yield "@relation r\n@attribute d date \"yyyy-MM-dd z\"\n@data\n'2024-01-01  PST'\n"

@@ -229,6 +229,7 @@ pub fn validate_schema(
     schema.relation.length() > limits.max_token {
     raise Invalid("invalid relation name")
   }
+  check_unicode(schema.relation)
   let budget = FormatBudget::new(limits)
   validate_attributes(schema.attributes, budget, 0)
 }
@@ -331,6 +332,7 @@ fn validate_attributes(
       attribute.name.length() > budget.limits.max_token {
       raise Invalid("invalid attribute name")
     }
+    check_unicode(attribute.name)
     if seen.contains(attribute.name) {
       raise Invalid("duplicate attribute: " + attribute.name)
     }
@@ -348,13 +350,30 @@ fn validate_attributes(
           if label.length() > budget.limits.max_token {
             raise Limit("nominal token budget")
           }
+          check_unicode(label)
           domain[label] = true
         }
       }
-      Date(pattern) => ignore(date_parts(pattern))
+      Date(pattern) => {
+        // A bare date declaration carries no pattern token.
+        if pattern.length() > budget.limits.max_token &&
+          pattern != default_date_format() {
+          raise Limit("date pattern token budget")
+        }
+        ignore(date_parts(pattern))
+      }
       Relational(children) => validate_attributes(children, budget, depth + 1)
       _ => ()
     }
+  }
+}
+
+///|
+// Weka stores an omitted date as epoch zero, even for a pattern that
+// cannot spell that instant. Dense output must still prove losslessness.
+fn validate_date_value(n : Double, pattern : String) -> Unit raise ArffError {
+  if n != 0.0 {
+    ignore(format_date(n, pattern))
   }
 }
 
@@ -382,13 +401,15 @@ fn validate_row(
         if n.is_nan() {
           raise Invalid("numeric NaN must be represented as missing")
         }
-      (Date(pattern), DateValue(n)) => ignore(format_date(n, pattern))
+      (Date(pattern), DateValue(n)) => validate_date_value(n, pattern)
       (Text, DictionaryZero) => ()
       (Relational(_), DictionaryZero) => ()
-      (Text, Label(s)) =>
+      (Text, Label(s)) => {
         if s.length() > budget.limits.max_token {
           raise Limit("text token budget")
         }
+        check_unicode(s)
+      }
       (Nominal(labels), Label(s)) =>
         if !labels.contains(s) {
           raise Invalid("unknown nominal value")

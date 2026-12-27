@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Broad independent Weka/Java oracle for every checked-in English date-zone label.
 
-Requires Java 17.0.2 and checksum-verified Weka 3.8.6 from date_semantics.py.
+Requires Java 17.0.2 and Weka 3.8.6 (WEKA_JAR or the weka_interop.py cache).
 The oracle invokes Attribute.parseDate (SimpleDateFormat Locale.US) and compares
 accept/reject plus epoch milliseconds to the MoonBit public API on JS or wasm-gc.
 """
@@ -9,7 +9,7 @@ import datetime, hashlib, json, os, re, shutil, subprocess, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-JAR = Path.home() / '.cache/moonarff-tests/weka-3.8.6.jar'
+JAR = Path(os.environ.get('WEKA_JAR', Path.home() / '.cache/moonarff-tests/weka-3.8.6.jar'))
 EXPECTED_SHA256 = '932ea2f342b58fe45736389e9c426d5b5955e610d1f5f6485117f532068915e9'
 assert hashlib.sha256(JAR.read_bytes()).hexdigest() == EXPECTED_SHA256, 'Weka oracle JAR checksum mismatch'
 
@@ -24,10 +24,29 @@ DATES = [
 ]
 source = (ROOT / 'date_zone.mbt').read_text(encoding='utf-8')
 # Parse source declarations (not a second maintained alias list).
-names = re.findall(r'^\s*\(("(?:\\.|[^"\\])*")\s*,\s*-?\d+\s*,\s*\d+\s*,\s*"(?:\\.|[^"\\])*"\s*,\s*\d+\),\s*$', source, re.M)
+names = re.findall(r'^\s*\(\s*("(?:\\.|[^"\\])*")\s*,\s*-?\d+\s*,\s*\d+\s*,\s*"(?:\\.|[^"\\])*"\s*,\s*\d+,?\s*\),\s*$', source, re.M)
 names = list(dict.fromkeys(json.loads(x) for x in names))
 assert len(names) >= 600, f'Expected complete generated name table, found only {len(names)} names'
+# Do not use the production table as the only source of test inputs:
+# enumerate Java's long and short standard/daylight names independently.
+with tempfile.TemporaryDirectory(prefix='moonarff-labels-') as td:
+    source_file = Path(td) / 'Labels.java'
+    source_file.write_text("""import java.text.DateFormatSymbols;
+import java.util.Locale;
+class Labels {
+  public static void main(String[] args) {
+    for (String[] row : new DateFormatSymbols(Locale.US).getZoneStrings())
+      for (int i = 1; i <= 4; ++i) System.out.println(row[i]);
+  }
+}""", encoding='utf-8')
+    labels = subprocess.check_output(['java', '-Dfile.encoding=UTF-8', str(source_file)],
+                                     encoding='utf-8').splitlines()
+    assert len(set(labels)) >= 600, 'Incomplete JDK display name enumeration'
+    names = list(dict.fromkeys(names + labels))
 CASES = [('yyyy-MM-dd z', d + ' ' + n) for n in names for d in DATES]
+# Putting the zone first also checks how much of the label Java consumes;
+# an unparsed suffix is invisible when the zone is the final pattern field.
+CASES += [('z yyyy-MM-dd', n + ' 2025-07-17') for n in names]
 # Historical discontinuities must be tested at noon as well as midnight:
 # strict GregorianCalendar rechecks raw offsets at the resulting UTC instant.
 BOUNDARY_DATES = [
@@ -54,6 +73,7 @@ for labels in [
 # Explicit DST stamps can make civil-gap labels valid; raw historical changes
 # still invalidate supplied clock fields. Expectations come only from Weka.
 CASES += [
+    ('z yyyy-MM-dd', 'RÉUNION TIME 2024-01-01'),
     ('yyyy-MM-dd HH:mm z', '2024-03-10 02:30 Pacific Standard Time'),
     ('yyyy-MM-dd HH:mm z', '2024-03-10 02:30 Pacific Daylight Time'),
     ('yyyy-MM-dd HH:mm z', '1940-07-01 00:00 Argentina Standard Time'),

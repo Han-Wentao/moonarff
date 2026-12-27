@@ -28,7 +28,7 @@ fn add_mean_term(bins : FixedArray[Int64], x : Double) -> Unit {
 
 ///|
 // Round a nonnegative ratio once, including ties at the normal/subnormal
-// boundary. Both callers choose a unit leaving at most 53 quotient bits.
+// boundary. The unit leaves at most 53 quotient bits.
 fn rounded_significand(
   numerator : @bigint.BigInt,
   unit : @bigint.BigInt,
@@ -59,20 +59,34 @@ fn rounded_mean(
       sum = sum + (@bigint.BigInt::from_int64(bin) << (32 * i))
     }
   }
-  let magnitude = sum.abs()
-  let n = @bigint.BigInt::from_int(count)
-  // Find floor(log2(magnitude/n)) - 52; subnormal spacing is one unit.
-  let mut shift = (magnitude.bit_length() - n.bit_length() - 52).max(0)
-  if shift > 0 && magnitude < n << (52 + shift) {
-    shift -= 1
-  }
-  let digits = rounded_significand(magnitude, n << shift)
-  // Adding the implicit bit supplies the exponent bias (shift + 1).
-  // A rounding carry into the next binade is handled by this same sum.
-  let result = ((shift.to_uint64() << 52) + digits).reinterpret_as_double()
+  let result = rounded_binary64(sum.abs(), @bigint.BigInt::from_int(count))
   if sum < @bigint.BigInt::from_int(0) {
     -result
   } else {
     result
   }
+}
+
+///|
+// Round (magnitude / n) * 2^-1074 directly to the nearest binary64.
+fn rounded_binary64(
+  magnitude : @bigint.BigInt,
+  n : @bigint.BigInt,
+) -> Double raise ArffError {
+  // Find floor(log2(magnitude/n)) - 52; subnormal spacing is one unit.
+  let mut shift = (magnitude.bit_length() - n.bit_length() - 52).max(0)
+  if shift > 0 && magnitude < n << (52 + shift) {
+    shift -= 1
+  }
+  if shift > 2045 {
+    raise Invalid("sample variance overflow")
+  }
+  let digits = rounded_significand(magnitude, n << shift)
+  // Adding the implicit bit supplies the exponent bias (shift + 1).
+  // A rounding carry into the next binade is handled by this same sum.
+  let bits = (shift.to_uint64() << 52) + digits
+  if bits >= 0x7ff0000000000000UL {
+    raise Invalid("sample variance overflow")
+  }
+  bits.reinterpret_as_double()
 }

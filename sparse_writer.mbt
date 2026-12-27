@@ -14,7 +14,7 @@ pub fn write_sparse(
   let out = BoundedText::new(limits.max_input)
   write_header(data.schema, out, limits, weights)
   for row in data.rows {
-    write_row(data.schema.attributes, row, true, out, limits)
+    write_row(data.schema.attributes, row, true, out, budget, budget.dates)
   }
   out.to_string()
 }

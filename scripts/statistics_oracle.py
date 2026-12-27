@@ -48,6 +48,12 @@ def fixtures():
              [0.1] * 1000, [1e308] * 100, [5e-324] * 100,
              [0.] * 100 + [1.], [1.] * 100 + [0.],
              [1e150, 1., -1e150], [1e150, -1e150, 1.]]
+    # With one nonzero observation x, sample variance = x^2/n. Straddle
+    # the rounding boundary between zero and the smallest positive Double.
+    for n in (5, 6, 7, 12, 14, 20, 51, 100):
+        x = math.ldexp(math.sqrt(n * .5), -537)
+        for delta in (-1, 0, 1):
+            cases.append([0.] * (n - 1) + [x + delta * ulp(x)])
     # Perturb both sides of the overflow boundary in representable steps.
     # Fraction, not the algorithm under test, determines which ones round up.
     a = 1.1611502276392735e154
@@ -134,8 +140,9 @@ def case_source(index, values, date):
                     % (field, number(expected), number(tolerance)))
         # Compare to the correctly rounded Fraction, not an input-scale
         # tolerance that can miss sign reversals during cancellation.
-        var_tol = None if variance == 0 or (variance is not None and variance > 1.79769e308) else (max(abs(variance) * 2e-13, 5e-324 * 4)
-                                            if variance is not None else None)
+        var_tol = None
+        if variance is not None and 2.2250738585072014e-308 < variance <= 1.79769e308:
+            var_tol = abs(variance) * 2e-13
         body = '''  match profile(data).columns[0] {
     NumericProfile(s) | DateProfile(s) => {
       assert_eq(s.count, %d)

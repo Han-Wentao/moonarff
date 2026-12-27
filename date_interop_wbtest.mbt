@@ -342,3 +342,600 @@ test "Weka rejects week-year day-of-year with month-week selectors" {
   assert_true(rejects("2024 060 4", "Y D u"))
   assert_eq(parse_date("2038 001 5", "Y D u"), 2145916800000.0)
 }
+
+///|
+test "only the effective numeric zone must fit GregorianCalendar raw offsets" {
+  let pattern = "yyyy-MM-dd XXX"
+  for (suffix, value) in [("+14:00", -50400000.0), ("-13:00", 46800000.0)] {
+    assert_eq(parse_date("1970-01-01 " + suffix, pattern), value)
+    assert_eq(parse_date(format_date(value, pattern), pattern), value)
+  }
+  for
+    (field, suffix) in [
+      ("X", "+15"),
+      ("XX", "-1301"),
+      ("XXX", "+14:01"),
+      ("Z", "+1401"),
+      ("z", "GMT-13:01"),
+      ("XXX XXX", "+24:00 +08:00"),
+    ] {
+    let rejected = try {
+      ignore(parse_date("1970-01-01 " + suffix, "yyyy-MM-dd " + field))
+      false
+    } catch {
+      Invalid(_) => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+  assert_eq(
+    parse_date("1970-01-01 +15:00 +08:00", pattern + " XXX"),
+    -28800000.0,
+  )
+}
+
+///|
+test "one-based hour tokens are checked before a repeated field supersedes them" {
+  for
+    (pattern, text) in [
+      ("kk HH", "25 09"),
+      ("k k", "0 1"),
+      ("hh hh a", "13 02 PM"),
+      ("h K", "0 3"),
+    ] {
+    let rejected = try {
+      ignore(parse_date(text, pattern))
+      false
+    } catch {
+      Invalid(_) => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+  assert_eq(parse_date("25 09", "HH HH"), 32400000.0)
+  assert_eq(parse_date("24 09", "kk HH"), 32400000.0)
+  assert_eq(parse_date("12 3", "h K"), 10800000.0)
+}
+
+///|
+test "strict US week dates use the selected week-year including across the era" {
+  for day in 2..<=6 {
+    let epoch = -62136115200000.0 + (day - 2).to_double() * 86400000.0
+    let text = "0001-01-" + day.to_string()
+    for
+      (pattern, input) in [
+        ("YYYY-ww-u", text),
+        ("G YYYY-ww-u", "AD " + text),
+        ("YYYY-u", "0001-" + day.to_string()),
+      ] {
+      assert_eq(parse_date(input, pattern), epoch)
+      assert_eq(parse_date(format_date(epoch, pattern), pattern), epoch)
+    }
+  }
+  for input in ["AD 0001-01-1", "AD 0001-01-7", "BC 0004-02-3", "BC 0001-01-6"] {
+    let rejected = try {
+      ignore(parse_date(input, "G YYYY-ww-u"))
+      false
+    } catch {
+      Invalid(_) => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+  assert_eq(parse_date("1 366 5", "Y D u"), -62135856000000.0)
+  assert_eq(parse_date("1582 1 1", "Y D u"), -12243225600000.0)
+  assert_eq(parse_date("2024 365", "Y D"), 1703980800000.0)
+  assert_eq(parse_date("2024 2 8 1", "Y w D u"), 1704672000000.0)
+}
+
+///|
+test "calendar checks the winning field stamp except one-based clocks" {
+  for
+    (pattern, value, epoch) in [
+      ("u u", "8 3", 518400000.0),
+      ("u E", "0 Sun", 259200000.0),
+      ("Y y", "0 2024", 1704067200000.0),
+      ("H k", "-1 1", 3600000.0),
+      ("M M", "-2 5", 10368000000.0),
+      ("s s", "-1 5", 5000.0),
+      ("Y M d", "2024 -1 -1", 1703980800000.0),
+    ] {
+    assert_eq(parse_date(value, pattern), epoch)
+  }
+  for
+    (pattern, value) in [
+      ("u u", "3 8"),
+      ("H H", "2 -1"),
+      ("K", "-1"),
+      ("m", "-1"),
+      ("s", "-1"),
+      ("S", "-1"),
+      ("Y y", "2024 0"),
+      ("G yyyy", "AD -1"),
+    ] {
+    let rejected = try {
+      ignore(parse_date(value, pattern))
+      false
+    } catch {
+      Invalid(_) => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+}
+
+///|
+test "week year uses signed astronomical years rather than calendar year of era" {
+  for
+    (value, epoch) in [
+      ("0000-01-3", -62167478400000.0),
+      ("-0004-10-3", -62288438400000.0),
+      ("-0001-01-3", -62198928000000.0),
+    ] {
+    let pattern = "G YYYY-ww-u"
+    assert_eq(parse_date("AD " + value, pattern), epoch)
+    assert_eq(parse_date(format_date(epoch, pattern), pattern), epoch)
+  }
+}
+
+///|
+test "strict BC week zero resolves only to the days preceding AD 1" {
+  let pattern = "G YYYY-ww-u"
+  for
+    (input, epoch) in [
+      ("BC 0000-01-1", -62136201600000.0),
+      ("BC 0000-01-7", -62136288000000.0),
+    ] {
+    assert_eq(parse_date(input, pattern), epoch)
+    assert_eq(parse_date(format_date(epoch, pattern), pattern), epoch)
+  }
+  for day in 2..<=6 {
+    let rejected = try {
+      ignore(parse_date("BC 0000-01-" + day.to_string(), pattern))
+      false
+    } catch {
+      Invalid(_) => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+}
+
+///|
+test "long millisecond bounds are checked before rounding the resolved offset" {
+  let pattern = "yyyy-MM-dd G HH:mm:ss.SSS XXX"
+  for
+    (text, epoch) in [
+      ("292278994-08-17 AD 08:12:55.807 +01:00", 9223372036854775808.0),
+      ("292269055-12-02 BC 15:47:04.192 -01:00", -9223372036854775808.0),
+      ("10000000-03-25 AD 09:50:00.024 +00:01", 315507360073740032.0),
+      ("200000000-03-25 BC 09:50:00.031 +13:11", -6311582128610459648.0),
+    ] {
+    assert_eq(parse_date(text, pattern), epoch)
+    assert_eq(parse_date(format_date(epoch, pattern), pattern), epoch)
+  }
+  for
+    text in [
+      "292278994-08-17 AD 07:12:55.808 Z", "292269055-12-02 BC 16:47:04.191 Z", "292278994-08-17 AD 08:12:55.808 +01:00",
+      "292269055-12-02 BC 15:47:04.191 -01:00",
+    ] {
+    let rejected = try {
+      ignore(parse_date(text, pattern))
+      false
+    } catch {
+      Invalid(_) => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+  for
+    (fmt, text) in [
+      ("yyyy-MM-dd G HH:mm:ss", "200000000-03-25 AD 09:50:00"),
+      ("yyyy-MM-dd G HH:mm:ss", "200000000-03-25 BC 09:50:01"),
+      ("yyyy-MM-dd G HH:mm.SSS", "200000000-03-25 AD 09:50.999"),
+      ("yyyy-MM-dd G XXX", "200000000-03-25 AD +00:01"),
+    ] {
+    let value = parse_date(text, fmt)
+    assert_eq(parse_date(format_date(value, fmt), fmt), value)
+  }
+}
+
+///|
+test "date writer checks each spelling with prior per-column and nested zone state" {
+  let h = "@relation r\n@attribute d date 'yyyy-MM-dd z'\n@data\n"
+  let first = "'1900-01-02 EAT'"
+  let second = "'1900-01-02 EET'"
+  let input = h + first + "\n" + second
+  let parsed = parse(input)
+  assert_eq(parsed.rows[0].values[0], DateValue(-2208911236000.0))
+  assert_eq(parsed.rows[1].values[0], DateValue(-2208908664000.0))
+  for
+    src in [
+      input,
+      h + "'1900-01-02 Aqtau Summer Time'\n?\n'1900-01-02 ORAT'",
+      "@relation r\n@attribute bag relational\n@attribute d date 'yyyy-MM-dd z'\n@end bag\n@data\n\"" +
+      first +
+      "\"\n\"" +
+      second +
+      "\"",
+      "@relation r\n@attribute d date 'yyyy-MM-dd z'\n@attribute e date 'yyyy-MM-dd z'\n@data\n" +
+      first +
+      "," +
+      second +
+      "\n" +
+      second +
+      "," +
+      first,
+    ] {
+    let d = parse(src)
+    assert_eq(byte_records(src), d)
+    assert_eq(parse(write(d)), d)
+    assert_eq(parse(write_sparse(d)), d)
+    for sparse in [true, false] {
+      let out = StringBuilder()
+      let writer = StreamWriter::new(
+        d.schema,
+        fn(s) { out.write_string(s) },
+        sparse~,
+      )
+      for row in d.rows {
+        writer.write(row)
+      }
+      writer.finish()
+      assert_eq(byte_records(out.to_string()), d)
+    }
+  }
+}
+
+///|
+test "pivot uses resolved calendar week rather than January 1" {
+  let start = -726364800000.0
+  assert_eq(parse_date_window("46-52-5", "yy-w-u", start), -726278400000.0)
+  assert_eq(parse_date_window("46-52-6", "yy-w-u", start), -726192000000.0)
+  assert_eq(parse_date_window("46-52-4", "yy-w-u", start), start)
+  assert_eq(
+    parse_date_window("46-52-4 +01", "yy-w-u X", start),
+    parse_date("2046-52-4 +01", "yyyy-w-u X"),
+  )
+  assert_eq(parse_date_window("46-12-4-5", "yy-MM-W-u", start), -726278400000.0)
+  assert_eq(parse_date_window("46-12-4-5", "yy-MM-F-u", start), -726278400000.0)
+}
+
+///|
+test "literal one-digit years survive fixed two-position adjacent fields" {
+  let d = parse(
+    "@relation r\n@attribute d date 'yyMMdd'\n@data\n' 11225'\n' 90220'",
+  )
+  assert_eq(d.rows[0].values[0], DateValue(-62104838400000.0))
+  validate(d)
+  ignore(profile(d))
+  let plan = fit_features(d.schema)
+  assert_eq(decode_features(plan, encode_features(plan, d)), d)
+  assert_eq(parse(write(d)), d)
+  assert_eq(parse(write_sparse(d)), d)
+  for
+    (fmt, text) in [
+      ("yyMMdd", " 11225"),
+      ("YYwwu", " 1013"),
+      ("yyDDD", " 2001"),
+    ] {
+    let epoch = parse_date(text, fmt)
+    assert_eq(parse_date(format_date(epoch, fmt), fmt), epoch)
+  }
+}
+
+///|
+test "explicit date patterns honor tighter limits in reused schemas and feature plans" {
+  let pattern = "yyyy-MM-dd HH:mm:ss.SSS"
+  let d = parse("@relation r\n@attribute d date '" + pattern + "'\n@data\n?")
+  let plan = fit_features(d.schema)
+  let batch = encode_features(plan, d)
+  let limits = { ..Limits::default(), max_token: pattern.length() - 1, }
+  for op in 0..<7 {
+    let limited = try {
+      match op {
+        0 => validate_schema(d.schema, limits~)
+        1 => ignore(fit_features(d.schema, limits~))
+        2 => validate_features(plan, batch, limits~)
+        3 => ignore(decode_features(plan, batch, limits~))
+        4 => ignore(feature_dictionary_csv(plan, limits~))
+        5 => ignore(encode_features(plan, d, limits~))
+        _ => ignore(write(d, limits~))
+      }
+      false
+    } catch {
+      Limit(_) => true
+      _ => false
+    }
+    assert_true(limited)
+  }
+  let exact = { ..limits, max_token: pattern.length(), }
+  validate_features(plan, batch, limits=exact)
+  let small = { ..limits, max_token: 10, }
+  let plain = parse("@relation r\n@attribute d date\n@data\n?", limits=small)
+  assert_eq(parse(write(plain, limits=small), limits=small), plain)
+}
+
+///|
+test "repeated years retain the pivot flag of the last two-digit token" {
+  let pivot = -726364800000.0
+  for
+    (fmt, text, epoch) in [
+      ("yy yyyy", "46 1920", 1577836800000.0),
+      ("Y y", "46 1", -58980009600000.0),
+      ("yy YY", "46 0", -59011891200000.0),
+      ("yyyy YYYY", "0 0", -62136288000000.0),
+      ("G yyyy YYYY", "BC -1 2024", 1703980800000.0),
+      ("yy yy", "46 47", -725846400000.0),
+    ] {
+    assert_eq(parse_date_window(text, fmt, pivot), epoch)
+  }
+}
+
+///|
+test "date numeric exponents are not silently discarded as suffixes" {
+  let h = "@relation r\n@attribute d date 'yyyy-MM-dd'\n@data\n"
+  let src = h +
+    "2024-01-1E1\n2024-02-29E0\n2024-01-209E-1\n2024-01-1E+1\n2024-01-1e1\n2024-01-１E１"
+  let d = parse(src)
+  assert_eq(d.rows[0].values[0], DateValue(1704844800000.0))
+  assert_eq(d.rows[2].values[0], DateValue(1705708800000.0))
+  assert_eq(d.rows[3].values[0], DateValue(1704067200000.0))
+  assert_eq(d.rows[4], d.rows[3])
+  assert_eq(d.rows[5], d.rows[0])
+  assert_eq(byte_records(src), d)
+  assert_eq(parse(write(d)), d)
+  assert_eq(parse(write_sparse(d)), d)
+  let plan = fit_features(d.schema)
+  assert_eq(decode_features(plan, encode_features(plan, d)), d)
+  for bad in ["1E2", "1E-1", "1E99999999999999999"] {
+    let refused = try {
+      ignore(parse(h + "2024-01-" + bad))
+      false
+    } catch {
+      _ => true
+    }
+    assert_true(refused)
+  }
+  assert_eq(parse_date("2E3-1E1-31", "yyyy-MM-dd"), 972950400000.0)
+  assert_eq(parse_date("2E30102", "yyyMMdd"), 946771200000.0)
+  assert_eq(parse_date("10E-1", "yy"), parse_date("0001", "yyyy"))
+}
+
+///|
+test "sparse epoch defaults do not require an expressible date lexeme" {
+  let fields = "@attribute d date 'yyyy-ww'\n"
+  let input = "@relation r\n" + fields + "@data\n{}\n?"
+  let d = parse(input)
+  assert_eq(d.rows[0].values[0], DateValue(0.0))
+  assert_eq(d.rows[1].values[0], Missing)
+  assert_eq(byte_records(input), d)
+  validate(d)
+  ignore(profile(d))
+  let plan = fit_features(d.schema)
+  let matrix = encode_features(plan, d)
+  assert_eq(matrix.missing, [[false], [true]])
+  assert_eq(decode_features(plan, matrix), d)
+  assert_eq(features_csv(plan, matrix), "f0\r\n0\r\n\"\"\r\n")
+  for
+    src in [
+      input,
+      "@relation r\n@attribute b relational\n" +
+      fields +
+      "@end b\n@data\n'{}\\n?,{2}',{3}",
+    ] {
+    let data = parse(src)
+    assert_eq(byte_records(src), data)
+    assert_eq(parse(write_sparse(data)), data)
+    let out = StringBuilder()
+    let writer = StreamWriter::new(
+      data.schema,
+      fn(s) { out.write_string(s) },
+      sparse=true,
+    )
+    for row in data.rows {
+      writer.write(row)
+    }
+    writer.finish()
+    assert_eq(byte_records(out.to_string()), data)
+    let refused = try {
+      ignore(write(data))
+      false
+    } catch {
+      Invalid(_) => true
+      _ => false
+    }
+    assert_true(refused)
+    // A dense stream has sent its header, but must not send even part
+    // of the unrepresentable first row (including a nested date).
+    let chunks : Array[String] = []
+    let dense = StreamWriter::new(data.schema, fn(s) { chunks.push(s) })
+    let rejected = try {
+      dense.write(data.rows[0])
+      false
+    } catch {
+      Invalid(_) => true
+      _ => false
+    }
+    assert_true(rejected)
+    assert_eq(chunks.length(), 1)
+  }
+}
+
+///|
+test "feature CSV also bounds formatted numeric tokens" {
+  let limits = { ..Limits::default(), max_token: 10, }
+  let d = parse("@relation r\n@attribute x numeric\n@data\n0x1p-30", limits~)
+  let plan = fit_features(d.schema)
+  let m = encode_features(plan, d)
+  let limited = try {
+    ignore(features_csv(plan, m, limits~))
+    false
+  } catch {
+    Limit(_) => true
+    _ => false
+  }
+  assert_true(limited)
+  let exact = { ..limits, max_token: number_output(m.values[0][0]).length(), }
+  assert_eq(features_csv(plan, m, limits=exact), features_csv(plan, m))
+}
+
+///|
+fn check_date_roundtrip(
+  pattern : String,
+  text : String,
+  expected : Double,
+) -> Unit raise {
+  let src = "@relation r\n@attribute t date '" +
+    pattern +
+    "'\n@data\n'" +
+    text +
+    "'\n"
+  let d = parse(src)
+  assert_eq(d.rows[0].values[0], DateValue(expected))
+  assert_eq(byte_records(src), d)
+  validate(d)
+  ignore(profile(d))
+  let plan = fit_features(d.schema)
+  assert_eq(decode_features(plan, encode_features(plan, d)), d)
+  for sparse in [true, false] {
+    let out = StringBuilder()
+    let writer = StreamWriter::new(
+      d.schema,
+      fn(s) { out.write_string(s) },
+      sparse~,
+    )
+    writer.write(d.rows[0])
+    writer.finish()
+    let saved = if sparse { write_sparse(d) } else { write(d) }
+    assert_eq(out.to_string(), saved)
+    assert_eq(byte_records(saved), d)
+  }
+}
+
+///|
+test "week-year uses the era of the previously resolved calendar fields" {
+  check_date_roundtrip("y M d Y", "0 1 1 0", -62136288000000.0)
+  check_date_roundtrip("y Y w u", "2 1 1 2", -62136115200000.0)
+  check_date_roundtrip("y Y w", "1 0 1", -62136288000000.0)
+  check_date_roundtrip("y Y w u", "1 0 1 1", -62136201600000.0)
+  check_date_roundtrip("y M d Y", "0 13 1 2024", 1703980800000.0)
+  assert_true(
+    (Some(parse_date("1 2024 1", "y Y w")) catch { _ => None }) is None,
+  )
+}
+
+///|
+test "the minus sign occupies part of an adjacent week-year's width" {
+  check_date_roundtrip("YYYYwwu", "-004103", -62288438400000.0)
+  check_date_roundtrip("YYYwwu", "-04103", -62288438400000.0)
+  check_date_roundtrip("YYwwu", "-4103", -62288438400000.0)
+}
+
+///|
+test "time zone parsing advances only over the label matched by Java" {
+  for
+    name in [
+      "Eastern Time", "East Greenland Time", "Eastern Australia Time", "Astrakhan Time",
+      "Western African Time",
+    ] {
+    assert_true(
+      (Some(parse_date(name + " 2025-07-17", "z yyyy-MM-dd")) catch {
+        _ => None
+      })
+      is None,
+    )
+  }
+  check_date_roundtrip("z yyyy-MM-dd", "EAST 2025-07-17", 1752699600000.0)
+  assert_eq(
+    parse_date("2025-07-17 Eastern Time", "yyyy-MM-dd z"),
+    1752699600000.0,
+  )
+  assert_true(
+    (Some(parse_date("2024-05-25 Eastern Time 08:00", "yyyy-MM-dd z HH:mm")) catch {
+      _ => None
+    })
+    is None,
+  )
+}
+
+///|
+test "October 1582 distinguishes W and F selectors from constraints" {
+  for field in ["W", "F"] {
+    check_date_roundtrip(
+      "yyyy MM " + field + " u d",
+      "1582 10 1 5 15",
+      -12219292800000.0,
+    )
+    check_date_roundtrip("yyyy D " + field, "1582 278 1", -12219292800000.0)
+    assert_true(
+      (Some(parse_date("1582-10 40 5 1", "yyyy-MM w u " + field)) catch {
+        _ => None
+      })
+      is None,
+    )
+  }
+}
+
+///|
+test "an overridden compact field cannot overflow into its neighbor on write" {
+  check_date_roundtrip(
+    "yyyy-MM-dd Hmm HH", "2024-01-02 930 16", 1704213000000.0,
+  )
+  check_date_roundtrip(
+    "yyyy-MM-dd kmm HH", "2024-01-02 930 00", 1704155400000.0,
+  )
+  check_date_roundtrip(
+    "yyyy-MM-dd hmm KK a", "2024-01-02 930 00 PM", 1704198600000.0,
+  )
+  check_date_roundtrip(
+    "yyyy-MM-dd Kmm hh a", "2024-01-02 930 11 AM", 1704195000000.0,
+  )
+  check_date_roundtrip("yyyy-MM-dd mss m", "2024-01-02 907 36", 1704155767000.0)
+  check_date_roundtrip(
+    "yyyy-MM-dd sSSS s", "2024-01-02 9006 47", 1704153647006.0,
+  )
+  check_date_roundtrip(
+    "yyyy-MM-dd Sss S", "2024-01-02 907 789", 1704153607789.0,
+  )
+  check_date_roundtrip("yyyy Mdd LL", "2024 926 12", 1735171200000.0)
+  check_date_roundtrip("yyyy dMM d", "2024 901 18", 1705536000000.0)
+  check_date_roundtrip("yMMdd yyyy", "90102 2024", 1704153600000.0)
+  check_date_roundtrip("Ywwu YYYY", "9012 2024", 1704153600000.0)
+  check_date_roundtrip("YMMdd yyyy", "90102 2024", 1704153600000.0)
+}
+
+///|
+test "Réunion is recognized as an initial zone and with uppercase accents" {
+  check_date_roundtrip(
+    "yyyy-MM-dd z", "2024-01-01 Réunion Time", 1704052800000.0,
+  )
+  check_date_roundtrip(
+    "z yyyy-MM-dd", "RÉUNION TIME 2024-01-01", 1704052800000.0,
+  )
+}
+
+///|
+test "a winning week year replaces narrow month and day on either side of Y" {
+  check_date_roundtrip("YYYYMddHHmm", "20241010930", 1704015000000.0)
+  check_date_roundtrip("YYYYMdHHmm", "2024110930", 1704015000000.0)
+  check_date_roundtrip("MYYYY", "12024", 1703980800000.0)
+  check_date_roundtrip("dYYYY", "12024", 1703980800000.0)
+  check_date_roundtrip("YYYYMMddHHmm", "202401010930", 1704015000000.0)
+  check_date_roundtrip("yyyyMddHHmm", "20241010930", 1704101400000.0)
+  check_date_roundtrip("YYYYLddHHmm", "20241010930", 1704015000000.0)
+  check_date_roundtrip("MdYYYYwwu", "112024501", 1733702400000.0)
+  check_date_roundtrip("YYYYwwuMdHHmm", "2024501110930", 1733736600000.0)
+  check_date_roundtrip("yMdYYYY", "1112024", 1703980800000.0)
+  check_date_roundtrip("MMddYYYY", "01012024", 1703980800000.0)
+  check_date_roundtrip("YYYYdHH", "2024109", 1704013200000.0)
+  check_date_roundtrip("YYYYMHH", "2024109", 1704013200000.0)
+  check_date_roundtrip("YYMdHHmm", "24110930", 1704015000000.0)
+  // A later calendar year cancels week-year precedence. Its month and
+  // day must not be changed just to make the text fit a narrow pattern.
+  for pattern in ["yyyyMddHHmm", "YYYYyyyyMddHHmm", "YYYYyyyydMMHHmm"] {
+    assert_true(
+      (Some(format_date(1704015000000.0, pattern)) catch { _ => None }) is None,
+    )
+  }
+}

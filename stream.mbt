@@ -214,9 +214,7 @@ pub fn StreamReader::feed(
     raise Invalid("cannot mix text with an incomplete UTF-8 sequence")
   }
   for ch in chunk {
-    if ch.to_int() >= 55296 && ch.to_int() <= 57343 {
-      raise Invalid("unpaired Unicode surrogate")
-    }
+    check_scalar(ch)
     self.accept(ch, emit)
   }
 }
@@ -368,7 +366,14 @@ pub fn StreamWriter::write(
   // write_row always appends exactly one LF; the frame limit counts the
   // payload only, just like StreamReader (max_input is capped at 2^28).
   let out = BoundedText::new(self.budget.limits.max_input + 1)
-  write_row(self.schema.attributes, row, self.sparse, out, self.budget.limits)
+  write_row(
+    self.schema.attributes,
+    row,
+    self.sparse,
+    out,
+    self.budget,
+    self.budget.dates,
+  )
   (self.sink)(out.to_string())
 }
 

@@ -371,6 +371,7 @@ let date_named_zones : Array[(String, Int32, Int32, String, Int32)] = [
   ("SGT", 480, 213, "Asia/Singapore", 2),
   ("Singapore Summer Time", 450, 213, "Asia/Singapore", 3),
   ("SGST", 450, 213, "Asia/Singapore", 4),
+  ("Réunion Time", 240, 221, "Indian/Reunion", 1),
   ("RET", 240, 221, "Indian/Reunion", 2),
   ("Reunion Summer Time", 240, 221, "Indian/Reunion", 3),
   ("REST", 240, 221, "Indian/Reunion", 4),
@@ -847,7 +848,18 @@ fn date_parse_zone(
     for (name, _offset, _row, zone_id, column) in date_named_zones {
       let (found, width) = date_name_index(text, pos, [name])
       if found >= 0 {
-        return (date_named_zone(zone_id, column, previous), width)
+        // Some CLDR display names are recognized only via an earlier
+        // abbreviation (e.g. EAST in Eastern Time). Consume precisely
+        // that matched prefix, not the unused remainder of the label.
+        let actual = date_zone_rule_names[date_zone_index(zone_id)][column - 1]
+        return (
+          date_named_zone(zone_id, column, previous),
+          if actual.length() < width {
+            actual.length()
+          } else {
+            width
+          },
+        )
       }
     }
   }

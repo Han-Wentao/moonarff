@@ -1,5 +1,6 @@
 ///|
-/// ASCII-only case folding for ARFF reserved words, not user labels.
+/// ASCII folding for directives and relational end markers only.
+/// The declared label and all column lookups retain their original case.
 fn keyword(text : String) -> String {
   let out = StringBuilder()
   for ch in text {
@@ -254,7 +255,8 @@ fn read_attribute(
         }
         "@end" => {
           if line.length() != 2 ||
-            require_word(line[1], "@end name required") != attribute.name {
+            keyword(require_word(line[1], "@end name required")) !=
+            keyword(attribute.name) {
             raise Syntax(
               first.line,
               first.column,

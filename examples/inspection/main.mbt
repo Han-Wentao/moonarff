@@ -1,7 +1,7 @@
 ///|
 /// Evaluation/teaching: incrementally inspect sparse rows, then verify profiles.
 fn main {
-  let source = "@relation sparse\n@attribute score numeric\n@attribute class {negative,positive,unseen}\n@data\n{}\n{0 2,1 positive}\n{0 ?,1 ?}\n"
+  let source = "@relation sparse\n@attribute score numeric\n@attribute class {negative,positive,unseen}\n@attribute week date 'yyyy-ww'\n@data\n{}\n{0 2,1 positive}\n{0 ?,1 ?,2 ?}\n"
   let reader = @arff.Reader::new(source) catch { _ => panic() }
   let mut count = 0
   let mut missing = 0
@@ -41,7 +41,24 @@ fn main {
     }
     _ => panic()
   }
+  // An omitted week is epoch zero, not missing. Keep it sparse: yyyy-ww
+  // cannot spell Thursday 1970-01-01 without a weekday field.
+  match summary.columns[2] {
+    @arff.DateProfile(s) => {
+      assert_eq(s.missing, 1) catch {
+        _ => panic()
+      }
+      assert_eq(s.mean, Some(0.0)) catch {
+        _ => panic()
+      }
+    }
+    _ => panic()
+  }
+  let sparse = @arff.write_sparse(data) catch { _ => panic() }
+  assert_eq(@arff.parse(sparse) catch { _ => panic() }, data) catch {
+    _ => panic()
+  }
   println(
-    "inspection: PASS; sparse defaults, missing counts, sample variance, unused domain",
+    "inspection: PASS; sparse epoch defaults, missing counts, sample variance, unused domain",
   )
 }

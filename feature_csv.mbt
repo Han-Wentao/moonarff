@@ -34,7 +34,7 @@ pub fn features_csv(
         out.write_char(',')
       }
       if !batch.missing[r][j] {
-        out.write_string(number_output(value))
+        out.write_string(output_token(number_output(value), limits))
       } else if row.length() == 1 {
         // A bare empty line is skipped by many CSV readers.
         out.write_string("\"\"")

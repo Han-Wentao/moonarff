@@ -122,7 +122,7 @@ pub fn validate_features(
       match attribute.kind {
         Date(pattern) =>
           if !batch.missing[r][start] {
-            ignore(format_date(row[start], pattern))
+            validate_date_value(row[start], pattern)
           }
         Nominal(labels) => {
           let mut active = 0

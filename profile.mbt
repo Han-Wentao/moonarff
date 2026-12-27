@@ -170,7 +170,11 @@ fn numeric_summary(
   if scale > 1.0e159 {
     raise Invalid("sample variance overflow")
   }
-  let variance = if !finite(estimate) || estimate >= 1.79769e308 {
+  // Centered sample variance is at most n/(n-1) * scale^2. Below this
+  // conservative cutoff it cannot reach half the smallest subnormal.
+  let variance = if scale < 1.0e-163 {
+    0.0
+  } else if !finite(estimate) || estimate >= 1.79769e308 || estimate <= 3.0e-308 {
     boundary_variance(rows, index, count)
   } else {
     estimate

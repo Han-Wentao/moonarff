@@ -33,6 +33,22 @@ struct Scanner {
 }
 
 ///|
+// A native or JS host may supply a String sliced between the two UTF-16
+// code units of a scalar. Never let such a value reach UTF-8 replacement.
+fn check_scalar(ch : Char) -> Unit raise ArffError {
+  if ch.to_int() >= 0xD800 && ch.to_int() <= 0xDFFF {
+    raise Invalid("unpaired Unicode surrogate")
+  }
+}
+
+///|
+fn check_unicode(text : String) -> Unit raise ArffError {
+  for ch in text {
+    check_scalar(ch)
+  }
+}
+
+///|
 pub fn Scanner::new(
   source : String,
   limits~ : Limits = Limits::default(),
@@ -43,6 +59,7 @@ pub fn Scanner::new(
   }
   let chars : Array[Char] = []
   for ch in source {
+    check_scalar(ch)
     chars.push(ch)
   }
   {

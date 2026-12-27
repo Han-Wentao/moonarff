@@ -314,3 +314,124 @@ test "sample variance distinguishes the last finite result from true overflow" {
     },
   )
 }
+
+///|
+test "unpaired UTF-16 is rejected at text and typed boundaries before transport" {
+  let h = "@relation r\n@attribute s string\n@data\n"
+  let good = parse(h + "'x😀y'")
+  assert_eq(parse(write(good)), good)
+  for i in 0..<2 {
+    // Simulate a JS string supplied by a host that sliced a surrogate pair.
+    let broken = "😀".unsafe_substring(start=i, end=i + 1)
+    assert_eq(broken.length(), 1)
+    let text = "x" + broken + "y"
+    let row : Record = { values: [Label(text)], weight: 1.0, }
+    let data : Dataset = { schema: good.schema, rows: [row], }
+    let attr : Attribute = { name: "s", kind: Text, }
+    for api in 0..<14 {
+      let rejected = try {
+        match api {
+          0 => ignore(Scanner::new(text))
+          1 => ignore(parse(h + "'" + text + "'"))
+          2 => validate(data)
+          3 => ignore(write(data))
+          4 => ignore(write_sparse(data))
+          5 => validate_schema({ relation: text, attributes: [attr], })
+          6 =>
+            validate_schema({
+              relation: "r",
+              attributes: [{ ..attr, name: text, }],
+            })
+          7 =>
+            validate_schema({
+              relation: "r",
+              attributes: [{ ..attr, kind: Nominal([text]), }],
+            })
+          8 =>
+            validate_schema({
+              relation: "r",
+              attributes: [{ ..attr, kind: Date("yyyy'" + broken + "'"), }],
+            })
+          9 => ignore(parse_date("2024" + broken, "yyyy"))
+          10 => ignore(format_date(0.0, "yyyy'" + broken + "'"))
+          11 => {
+            let reader = StreamReader::new()
+            reader.feed(h + text, fn(_) { () })
+          }
+          12 => ignore(profile(data))
+          _ => validate_record(data.schema, row)
+        }
+        false
+      } catch {
+        Invalid(_) => true
+        _ => false
+      }
+      assert_true(rejected)
+    }
+    for sparse in [false, true] {
+      let out = StringBuilder()
+      let stream = StreamWriter::new(
+        data.schema,
+        fn(s) { out.write_string(s) },
+        sparse~,
+      )
+      let header = out.to_string()
+      let refused = try {
+        stream.write(row)
+        false
+      } catch {
+        Invalid(_) => true
+        _ => false
+      }
+      assert_true(refused)
+      assert_eq(out.to_string(), header)
+    }
+  }
+}
+
+///|
+test "sparse index and value use Weka separators without accepting redundant commas" {
+  let h = "@relation r\n@attribute n numeric\n@attribute s string\n@data\n"
+  let src = h +
+    "{0,7 1,'a,b'},{2}\n{'0' 7,1 '?' }\n{\"0\",7,1 'x'}\n{0 7,'1',?}"
+  let data = parse(src)
+  assert_eq(data.rows[0].weight, 2.0)
+  for i, label in [Label("a,b"), Label("?"), Label("x"), Missing] {
+    assert_eq(data.rows[i].values, [Number(7.0), label])
+  }
+  assert_eq(byte_records(src), data)
+  assert_eq(parse(write_sparse(data)), data)
+  let nested = "@relation r\n@attribute b relational\n@attribute n numeric\n@end b\n@data\n{0,\"{'0',7}\"}"
+  assert_eq(parse(nested), byte_records(nested))
+  assert_eq(
+    parse(nested).rows[0].values[0],
+    Relation([{ values: [Number(7.0)], weight: 1.0, }]),
+  )
+  for
+    row in [
+      "{0,}", "{0,,7}", "{0,7,}", "{0,7,,1 x}", "{,0,7}", "{0,7 1,}", "{'0',7 0 9}",
+      "{'-1',7}", "{0,7},{2,}",
+    ] {
+    let rejected = try {
+      ignore(parse(h + row))
+      false
+    } catch {
+      _ => true
+    }
+    assert_true(rejected)
+  }
+}
+
+///|
+test "relational terminators ignore case without renaming the attribute" {
+  let prefix = "@relation r\n@attribute Samples relational\n@attribute z numeric\n@end "
+  let body = "\n@data\n'1.5'\n"
+  let expected = parse(prefix + "Samples" + body)
+  let mixed = prefix + "sAMPles" + body
+  assert_eq(parse(mixed), expected)
+  assert_eq(byte_records(mixed), expected)
+  assert_eq(parse(write_sparse(parse(mixed))), expected)
+  assert_true(
+    (Some(parse(prefix + "sample" + body)) catch { _ => None }) is None,
+  )
+}

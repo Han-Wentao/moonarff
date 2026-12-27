@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Independent strict Weka date oracle; synthetic cases, no upstream code copied.
-Run scripts/weka_interop.py first to populate the checksum-verified test JAR.
+Set WEKA_JAR or run scripts/weka_interop.py first to populate the test cache.
 """
 import sys, json, subprocess, tempfile, shutil, os
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
-JAR=Path.home()/'.cache/moonarff-tests/weka-3.8.6.jar'
+JAR=Path(os.environ.get('WEKA_JAR', Path.home()/'.cache/moonarff-tests/weka-3.8.6.jar'))
 import hashlib
 assert hashlib.sha256(JAR.read_bytes()).hexdigest() == '932ea2f342b58fe45736389e9c426d5b5955e610d1f5f6485117f532068915e9'
 CASES=[]
@@ -44,6 +44,16 @@ for day in [1,4,15,17,18,21,31]:
 for year in [1,1582,1969,2024,280000]:
     for era in ['AD','BC']:
         add('yyyy-MM-dd G HH:mm:ss.SSS', ['%04d-01-01 %s 12:34:56.789' % (year,era)])
+# Apply the zone and validate the signed long before the single binary64 conversion.
+for prefix, limit, zone in [('292278994-08-17 AD 07:12:55.', 807, 'Z'),
+                            ('292269055-12-02 BC 16:47:04.', 192, 'Z'),
+                            ('292278994-08-17 AD 08:12:55.', 807, '+01:00'),
+                            ('292269055-12-02 BC 15:47:04.', 192, '-01:00')]:
+    add('yyyy-MM-dd G HH:mm:ss.SSS XXX', [prefix+str(limit+i)+' '+zone for i in (-1,0,1)])
+for y in [10000000, 200000000]:
+    for era in ['AD','BC']:
+        for offset in ['+00:01','-12:03','+13:11']:
+            add('yyyy-MM-dd G HH:mm:ss.SSS XXX', [f'{y}-03-25 {era} 09:50:00.{ms:03} {offset}' for ms in [0,24,511,512,999]])
 # Exact IEEE-754 integer endpoints remain representable, including +/-2^53.
 add('yyyy-MM-dd G HH:mm:ss.SSS', [
     '283452-01-16 BC 15:00:59.008',
@@ -169,6 +179,94 @@ for fields in [('Y','W'),('Y','F'),('Y','M','W'),('Y','M','F'),('Y','d','W'),('Y
     for order in permutations(fields):
         values=dict(Y='2024', M='02', d='29', W='5', F='5')
         add(' '.join(order), [' '.join(values[f] for f in order)])
+# Raw zone range is resolved after repeated fields, unlike k/h bounds.
+for fmt, values in [('X', ['-14', '-13', '+14', '+15']),
+                    ('XX', ['-1301', '-1300', '+1400', '+1401']),
+                    ('XXX', ['-13:01', '-13:00', '+14:00', '+14:01']),
+                    ('Z', ['-1301', '-1300', '+1400', '+1401']),
+                    ('z', ['GMT-13:01', 'GMT-13:00', 'GMT+14:00', 'GMT+14:01'])]:
+    add('yyyy-MM-dd '+fmt, ['2024-07-01 '+v for v in values])
+add('XXX XXX', ['+15:00 +08:00', '+24:00 +08:00', '+08:00 +15:00'])
+add('XXX z', ['+15:00 PST', '-14:00 GMT'])
+for first, second in [('k','H'), ('k','k'), ('H','H'), ('h','K'), ('h','h'), ('K','K')]:
+    add(first+' '+second, [str(v)+' 3' for v in (0, 1, 12, 13, 24, 25)])
+for day in range(1, 8):
+    add('G YYYY-ww-u', [f'{era} {y:04}-01-{day}' for era in ('AD','BC') for y in (1,2,4)])
+    add('YYYY-u', [f'0001-{day}'])
+    for year, ordinal in [(1, 1), (1, 366), (1582, 1), (2024, 365)]:
+        add('Y D u', [f'{year} {ordinal} {day}'])
+        add('u D Y', [f'{day} {ordinal} {year}'])
+add('Y D', ['2023 1', '2024 365', '2024 1'])
+add('Y w D u', ['2024 2 8 1', '2024 2 9 1'])
+for field, good in [('u',3), ('Y',2024), ('y',2024), ('M',5), ('w',2), ('W',2), ('F',2),
+                    ('d',5), ('D',5), ('H',5), ('K',5), ('m',5), ('s',5), ('S',5)]:
+    add(field+' '+field, [f'-1 {good}', f'{good} -1'])
+add('u u', ['8 3', '3 8', '0 1', '1 0'])
+add('Y y', ['0 2024', '-1 2024', '2024 0'])
+for year in (-4, -1, 0):
+    for week in (1, 10, 52, 53):
+        add('G YYYY-ww-u', [f'{era} {year}-{week}-{day}' for era in ('AD', 'BC') for day in range(1,8)])
+# Only an actual two-digit token refreshes the century ambiguity flag.
+for p in ('yy yyyy', 'Y y', 'yy YY', 'yyyy YYYY'):
+    add(p, [f'{a} {b}' for a in ('-1','0','46') for b in ('0','1','47','1920','2024')])
+add('G yyyy YYYY', ['BC -1 2024','BC 0 0','AD 0 0','BC 1 0'])
+# DecimalFormat consumes an exponent even in integer-only date fields.
+for field in ('yyyy','yy','M','d','D','H','m','s','S','u'):
+    add(field, ['1E1','1E2','10E-1','15E-1','1E','1E-','1E+1','1e1','1E0','20000000000E-10','１E１','1E١'])
+add('yyyy-MM-dd', ['2024-01-1E1','2024-01-1E2','2E3-1E1-31','2024-01-209E-1'])
+add('yyyMMdd', ['2E30102','2E-0102'])
+# A later Y uses the era of an already-normalized calendar, not the
+# sign of a raw y alone. Exercise selector ties and crossing 1 AD.
+for year in (0, 1, 2):
+    for wy in (-1, 0, 1, 2024):
+        add('y Y w u', [f'{year} {wy} {w} {u}' for w in (1, 2, 53) for u in (1, 2, 6, 7)])
+        add('y M d Y', [f'{year} {md} {wy}' for md in ('1 0', '1 1', '12 32', '13 1')])
+add('y Y w', ['1 0 1', '1 2024 1'])
+for width in (2, 3, 4):
+    add('Y' * width + 'wwu', ['-' + '4'.zfill(width-1) + '103'])
+# Compare W/F as selectors and as constraints on either side of the gap.
+for f in ('W', 'F'):
+    for offset, day in enumerate([1, 2, 3, 4] + list(range(15, 32))):
+        values = dict(y=1582, M=10, d=day, D=274+offset, u=offset%7+1,
+                      W=(offset+1)//7+1, F=offset//7+1, w=(offset+1)//7+40)
+        for spec in ('yMqud', 'yMdqu', 'yDq', 'yMwuq', 'yMquw', 'yMqDu'):
+            fields = spec.replace('q', f)
+            add(' '.join(fields), [' '.join(str(values[c]) for c in fields)])
+
+# Compact numeric fields with a later overriding calendar stamp.
+CASES += [
+    ('yyyy-MM-dd Hmm HH', '2024-01-02 930 16'),
+    ('yyyy-MM-dd kmm HH', '2024-01-02 930 00'),
+    ('yyyy-MM-dd hmm KK a', '2024-01-02 930 00 PM'),
+    ('yyyy-MM-dd Kmm hh a', '2024-01-02 930 11 AM'),
+    ('yyyy-MM-dd mss m', '2024-01-02 907 36'),
+    ('yyyy-MM-dd sSSS s', '2024-01-02 9006 47'),
+    ('yyyy-MM-dd Sss S', '2024-01-02 907 789'),
+    ('yyyy Mdd LL', '2024 926 12'),
+    ('yyyy dMM d', '2024 901 18'),
+    ('yMMdd yyyy', '90102 2024'),
+    ('Ywwu YYYY', '9012 2024'),
+    ('YMMdd yyyy', '90102 2024'),
+]
+
+# Y replaces M, L, and d independently of their positions in the pattern.
+CASES += [
+    ('YYYYMddHHmm', '20241010930'),
+    ('YYYYMdHHmm', '2024110930'),
+    ('MYYYY', '12024'),
+    ('dYYYY', '12024'),
+    ('YYYYMMddHHmm', '202401010930'),
+    ('yyyyMddHHmm', '20241010930'),
+    ('YYYYLddHHmm', '20241010930'),
+    ('MdYYYYwwu', '112024501'),
+    ('YYYYwwuMdHHmm', '2024501110930'),
+    ('yMdYYYY', '1112024'),
+    ('MMddYYYY', '01012024'),
+    ('YYYYdHH', '2024109'),
+    ('YYYYMHH', '2024109'),
+    ('YYMdHHmm', '24110930'),
+]
+
 with tempfile.TemporaryDirectory(prefix='arff-probe-') as tmp:
     work=Path(tmp)
     src='''import java.util.*;import java.io.*;import weka.core.Attribute;public class Probe{public static void main(String[] a)throws Exception{TimeZone.setDefault(TimeZone.getTimeZone(\"UTC\"));Locale.setDefault(Locale.US);BufferedReader r=new BufferedReader(new InputStreamReader(System.in,\"UTF-8\"));String line;while((line=r.readLine())!=null){String[] c=line.split(\"\\\\t\",2);try{Attribute at=new Attribute(\"d\",c[0]);System.out.println((long)(double)at.parseDate(c[1]));}catch(Exception e){System.out.println(\"ERROR\");}}}}'''

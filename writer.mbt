@@ -116,9 +116,12 @@ fn output_token(text : String, limits : Limits) -> String raise ArffError {
 fn cell_text(
   value : Cell,
   attribute : Attribute,
-  limits : Limits,
+  budget : FormatBudget,
+  scope : DateContext,
+  column : Int32,
   sparse~ : Bool = false,
 ) -> String raise ArffError {
+  let limits = budget.limits
   match value {
     Missing => "?"
     Number(n) => output_token(number_output(n), limits)
@@ -126,7 +129,17 @@ fn cell_text(
     DateValue(n) =>
       match attribute.kind {
         Date(pattern) =>
-          quote_word(output_token(format_date(n, pattern), limits))
+          quote_word(
+            output_token(
+              format_date_in_column(
+                n,
+                pattern,
+                budget.date_start,
+                scope.child(column),
+              ),
+              limits,
+            ),
+          )
         _ => raise Invalid("date cell schema mismatch")
       }
     DictionaryZero =>
@@ -139,7 +152,15 @@ fn cell_text(
           let out = BoundedText::new(limits.max_token)
           for row in rows {
             // A child can have its own deferred dictionary index zero.
-            write_row(children, row, sparse, out, limits, nested=true)
+            write_row(
+              children,
+              row,
+              sparse,
+              out,
+              budget,
+              scope.child(column),
+              nested=true,
+            )
           }
           quote_word(out.to_string())
         }
@@ -154,12 +175,18 @@ fn write_row(
   row : Record,
   sparse_output : Bool,
   out : BoundedText,
-  limits : Limits,
+  budget : FormatBudget,
+  scope : DateContext,
   nested~ : Bool = false,
 ) -> Unit raise ArffError {
-  // Keep the existing dense representation of ordinary child records. Only
-  // switch a nested row to sparse if it must retain a dictionary omission.
-  let sparse = sparse_output && (!nested || row.values.contains(DictionaryZero))
+  // A child record can need an omission for a deferred dictionary entry
+  // or an epoch default that has no lossless dense spelling.
+  let sparse = sparse_output &&
+    (
+      !nested ||
+      row.values.contains(DictionaryZero) ||
+      row.values.contains(DateValue(0.0))
+    )
   if sparse {
     out.write_char('{')
   }
@@ -181,7 +208,7 @@ fn write_row(
         out.write_string(i.to_string() + " ")
       }
       out.write_string(
-        cell_text(cell, attributes[i], limits, sparse=sparse_output),
+        cell_text(cell, attributes[i], budget, scope, i, sparse=sparse_output),
       )
       emitted = true
     }
@@ -191,7 +218,7 @@ fn write_row(
   }
   if row.weight != 1.0 {
     out.write_string(
-      ",{" + output_token(number_output(row.weight), limits) + "}",
+      ",{" + output_token(number_output(row.weight), budget.limits) + "}",
     )
   }
   out.write_char('\n')
@@ -209,7 +236,7 @@ pub fn write(
   write_header(data.schema, out, limits, weights)
   let rows = resolve_dictionary_zero(data.schema.attributes, data.rows, budget)
   for row in rows {
-    write_row(data.schema.attributes, row, false, out, limits)
+    write_row(data.schema.attributes, row, false, out, budget, budget.dates)
   }
   out.to_string()
 }

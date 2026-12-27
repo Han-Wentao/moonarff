@@ -227,3 +227,27 @@ test "profile rounds subnormal ties to even including negative underflow" {
     }
   }
 }
+
+///|
+test "sample variance rounds both sides of half a subnormal unit exactly" {
+  for
+    (zeros, text, bits) in [
+      (4, "3.5144901687202315e-162", 0UL),
+      (13, "5.880866875630434e-162", 1UL),
+    ] {
+    let input = StringBuilder()
+    input.write_string("@relation r\n@attribute x numeric\n@data\n?\n")
+    for _ in 0..<zeros {
+      input.write_string("0\n")
+    }
+    input.write_string(text)
+    let d = parse(input.to_string())
+    for data in [d, parse(write(d)), parse(write_sparse(d))] {
+      match profile(data).columns[0] {
+        NumericProfile(s) =>
+          assert_eq(s.sample_variance.unwrap().reinterpret_as_uint64(), bits)
+        _ => fail("numeric summary")
+      }
+    }
+  }
+}

@@ -1,8 +1,8 @@
 ///|
 /// Sparse indices are zero based and strictly increasing; leading zeroes are accepted.
 fn sparse_index(token : Token, width : Int32) -> Int32 raise ArffError {
-  if token.kind != Word || token.quoted || token.text.length() == 0 {
-    raise Syntax(token.line, token.column, "unquoted sparse index required")
+  if token.kind != Word || token.text.length() == 0 {
+    raise Syntax(token.line, token.column, "sparse index required")
   }
   let mut value = 0
   let negative = token.text[0] == 45
@@ -80,10 +80,7 @@ fn sparse_record(
       None =>
         match attributes[index].kind {
           Numeric => values.push(Number(0.0))
-          Date(pattern) => {
-            ignore(format_date(0.0, pattern))
-            values.push(DateValue(0.0))
-          }
+          Date(_) => values.push(DateValue(0.0))
           Relational(_) => values.push(DictionaryZero)
           Nominal(labels) => values.push(Label(labels[0]))
           Text => values.push(DictionaryZero)

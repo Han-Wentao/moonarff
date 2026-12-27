@@ -86,6 +86,7 @@ fn date_parts(pattern : String) -> Array[DatePart] raise ArffError {
   }
   let chars : Array[Char] = []
   for ch in pattern {
+    check_scalar(ch)
     chars.push(ch)
   }
   let parts = []
@@ -249,8 +250,9 @@ fn date_from_days(days : Int64) -> (Int32, Int32, Int32) {
 }
 
 ///|
-fn date_lower_ascii(code : UInt16) -> UInt16 {
-  if code >= 65 && code <= 90 {
+fn date_name_fold(code : UInt16) -> UInt16 {
+  // Locale.US names also include the accented e in Réunion Time.
+  if (code >= 65 && code <= 90) || code == 201 {
     code + 32
   } else {
     code
@@ -267,7 +269,7 @@ fn date_name_index(
     if start + name.length() <= text.length() {
       let mut equal = true
       for j = 0; j < name.length(); j = j + 1 {
-        if date_lower_ascii(text[start + j]) != date_lower_ascii(name[j]) {
+        if date_name_fold(text[start + j]) != date_name_fold(name[j]) {
           equal = false
           break
         }
@@ -372,6 +374,25 @@ fn date_decimal_digit(code : UInt16) -> Int32 {
 // With adjacent numeric fields Java caps the parse at the original start
 // plus the pattern width. Padding and a sign consume that same allowance;
 // a non-digit may end the number sooner, leaving padding for the next field.
+fn date_adjacent_number(parts : Array[DatePart], index : Int32) -> Bool {
+  if index + 1 < parts.length() {
+    match parts[index + 1] {
+      Field(next, count) =>
+        next != 'X' &&
+        next != 'Z' &&
+        next != 'E' &&
+        next != 'a' &&
+        !((next == 'M' || next == 'L') && count >= 3) &&
+        next != 'z' &&
+        next != 'G'
+      _ => false
+    }
+  } else {
+    false
+  }
+}
+
+///|
 fn date_number(
   text : String,
   start : Int32,
@@ -396,30 +417,66 @@ fn date_number(
   }
   let digits = pos
   let mut value = 0
+  let mut overflow = false
   while pos < end {
     let c = date_decimal_digit(text[pos])
     if c < 0 {
       break
     }
     if value > (2147483647 - c) / 10 {
-      raise Invalid("date field exceeds signed 32-bit range")
+      // The coefficient alone can overflow even when a negative exponent
+      // later scales the field back into range.
+      overflow = true
+    } else {
+      value = value * 10 + c
     }
-    value = value * 10 + c
     pos += 1
   }
   if pos == digits {
     raise Invalid("date field requires digits")
   }
-  if negative && value != 0 {
-    raise Invalid("negative date field")
+  // Java's integer-only DecimalFormat still consumes E[-]digits. Do not
+  // consume an incomplete exponent, a literal E or a following field.
+  if pos < end && text[pos] == 'E' {
+    let exp_start = pos + 1
+    let first = if exp_start < end && text[exp_start] == '-' {
+      exp_start + 1
+    } else {
+      exp_start
+    }
+    let mut last = first
+    while last < end && date_decimal_digit(text[last]) >= 0 {
+      last += 1
+    }
+    if last > first {
+      let number = StringBuilder()
+      for i in digits..<last {
+        if i == pos || text[i] == '-' {
+          number.write_char(text[i].unsafe_to_char())
+        } else {
+          number.write_char((48 + date_decimal_digit(text[i])).unsafe_to_char())
+        }
+      }
+      let scaled = decimal(number.to_string())
+      if scaled >= 2147483648.0 {
+        raise Invalid("date field exceeds signed 32-bit range")
+      }
+      let truncated = scaled.to_int()
+      return (if negative { -truncated } else { truncated }, last, false)
+    }
   }
-  (value, pos, !negative && pos - digits == 2)
+  if overflow {
+    raise Invalid("date field exceeds signed 32-bit range")
+  }
+  // Negative fields may be superseded before strict resolution.
+  (if negative { -value } else { value }, pos, !negative && pos - digits == 2)
 }
 
 ///|
 /// Parse English-locale Java date patterns; values are UTC epoch milliseconds.
 /// Abbreviated years use SimpleDateFormat's rolling 80-year start.
 pub fn parse_date(text : String, pattern : String) -> Double raise ArffError {
+  check_unicode(text)
   parse_date_window(text, pattern, date_century_start())
 }
 
@@ -440,11 +497,79 @@ fn date_century_start() -> Double {
 }
 
 ///|
+fn date_selector_target(
+  selected : Int32,
+  year : Int32,
+  first : Int64,
+  dow : Int32,
+  week_of_month : Int32,
+  weekday_ordinal : Int32,
+  week_number : Int32,
+) -> Int64 {
+  if selected == 1 {
+    first -
+    weekday_index(first).to_int64() +
+    (week_of_month - 1).to_int64() * 7L +
+    dow.to_int64()
+  } else if selected == 2 {
+    let ordinal = if weekday_ordinal > 0 { weekday_ordinal } else { 1 }
+    first +
+    ((dow - weekday_index(first) + 7) % 7).to_int64() +
+    (ordinal - 1).to_int64() * 7L
+  } else if selected == 4 {
+    first_week_start(year) + (week_number - 1).to_int64() * 7L + dow.to_int64()
+  } else {
+    first
+  }
+}
+
+///|
+// setWeekDate reads ERA from a leniently normalized copy before replacing
+// y/M/d. In particular the first Sunday of year 1 falls in the BC era.
+fn prior_date_is_bc(
+  year : Int32,
+  month : Int32,
+  day : Int32,
+  selected : Int32,
+  dow : Int32,
+  week_of_month : Int32,
+  weekday_ordinal : Int32,
+  week_number : Int32,
+  day_of_year : Int32,
+) -> Bool {
+  let boundary = days_from_date(1, 1, 1)
+  if selected == 3 {
+    return days_from_date(year, 1, 1) + day_of_year.to_int64() - 1L < boundary
+  }
+  if selected == 4 {
+    return first_week_start(year) +
+      (week_number - 1).to_int64() * 7L +
+      dow.to_int64() <
+      boundary
+  }
+  let delta = date_floor_div64(month.to_int64() - 1L, 12L)
+  let first = days_from_date(
+    year + delta.to_int(),
+    (month.to_int64() - delta * 12L).to_int(),
+    1,
+  )
+  let prior = if selected == 0 {
+    first + day.to_int64() - 1L
+  } else {
+    date_selector_target(
+      selected, year, first, dow, week_of_month, weekday_ordinal, week_number,
+    )
+  }
+  prior < boundary
+}
+
+///|
 fn parse_date_window(
   text : String,
   pattern : String,
   century_start : Double,
   context~ : DateContext = DateContext::new(),
+  next_century~ : Bool = false,
 ) -> Double raise ArffError {
   let parts = date_parts(pattern)
   let mut pos = 0
@@ -452,7 +577,6 @@ fn parse_date_window(
     @double.floor(century_start / 86400000.0).to_int64(),
   )
   let mut ambiguous_year = false
-  let mut ambiguous_week_year = false
   let mut year = 1970
   let mut week_year = 1970
   let mut week_number = 1
@@ -479,11 +603,8 @@ fn parse_date_window(
   let mut week_stamp = -1
   let mut weekday_ordinal_stamp = -1
   let mut doy_stamp = -1
-  let mut hour = 0
   let mut hour24 : Int32? = None
-  let mut hour24_valid = true
   let mut hour12 : Int32? = None
-  let mut hour12_valid = true
   let mut ampm = -1
   let mut minute = 0
   let mut second = 0
@@ -549,21 +670,7 @@ fn parse_date_window(
           zone = offset
           pos += consumed
         } else {
-          let adjacent = if index + 1 < parts.length() {
-            match parts[index + 1] {
-              Field(next, count) =>
-                next != 'X' &&
-                next != 'Z' &&
-                next != 'E' &&
-                next != 'a' &&
-                !((next == 'M' || next == 'L') && count >= 3) &&
-                next != 'z' &&
-                next != 'G'
-              _ => false
-            }
-          } else {
-            false
-          }
+          let adjacent = date_adjacent_number(parts, index)
           let (v, next_pos, two_digits) = date_number(
             text,
             pos,
@@ -574,19 +681,22 @@ fn parse_date_window(
             },
           )
           pos = next_pos
+          // SimpleDateFormat keeps one pivot flag across both year kinds.
+          // A literal year overrides its value but does not set the flag.
+          let field_value = if (c == 'y' || c == 'Y') && n <= 2 && two_digits {
+            let candidate = start_year / 100 * 100 + v
+            ambiguous_year = candidate == start_year
+            if candidate < start_year {
+              candidate + 100
+            } else {
+              candidate
+            }
+          } else {
+            v
+          }
           match c {
             'Y' => {
-              ambiguous_week_year = n <= 2 && two_digits
-              week_year = if ambiguous_week_year {
-                let candidate = start_year / 100 * 100 + v
-                if candidate < start_year {
-                  candidate + 100
-                } else {
-                  candidate
-                }
-              } else {
-                v
-              }
+              week_year = field_value
               has_week_year = true
               week_year_stamp = index
             }
@@ -607,17 +717,7 @@ fn parse_date_window(
             }
             'y' => {
               has_calendar_year = true
-              ambiguous_year = n <= 2 && two_digits
-              year = if ambiguous_year {
-                let candidate = start_year / 100 * 100 + v
-                if candidate < start_year {
-                  candidate + 100
-                } else {
-                  candidate
-                }
-              } else {
-                v
-              }
+              year = field_value
               year_stamp = index
             }
             'M' | 'L' => {
@@ -631,10 +731,8 @@ fn parse_date_window(
               day_stamp = index
             }
             'u' => {
-              if v < 1 || v > 7 {
-                raise Invalid("weekday outside 1..7")
-              }
-              weekday = v % 7
+              // Distinguish an invalid stamp from absent (-1) and Sunday (0).
+              weekday = if v < 1 || v > 7 { -2 } else { v % 7 }
               weekday_stamp = index
             }
             'D' => {
@@ -644,23 +742,16 @@ fn parse_date_window(
             }
             'E' => ()
             'H' | 'h' | 'K' | 'k' => {
-              hour = v
+              // SimpleDateFormat checks one-based clocks before mapping
+              // midnight/noon to zero. Later stamps cannot undo that error.
+              if (c == 'k' && (v < 1 || v > 24)) ||
+                (c == 'h' && (v < 1 || v > 12)) {
+                raise Invalid("invalid one-based clock hour")
+              }
               if c == 'H' || c == 'k' {
-                // CalendarBuilder keeps the last H/k stamp; an earlier
-                // out-of-range value may be superseded before strict resolve.
-                hour24_valid = if c == 'H' {
-                  v <= 23
-                } else {
-                  v >= 1 && v <= 24
-                }
                 hour24 = Some(if c == 'k' && v == 24 { 0 } else { v })
               } else {
-                hour12_valid = if c == 'h' {
-                  v >= 1 && v <= 12
-                } else {
-                  v <= 11
-                }
-                hour12 = Some(v % 12)
+                hour12 = Some(if c == 'h' && v == 12 { 0 } else { v })
               }
             }
             'm' => minute = v
@@ -673,177 +764,76 @@ fn parse_date_window(
   }
   // Weka calls DateFormat.parse(String), whose ParsePosition permits a suffix.
   // Field parsing itself must still consume every required pattern component.
-  if year < 1 || year > 292278995 || week_year < 1 || week_year > 292278995 {
+  let use_week_year = week_year_stamp > year_stamp
+  if (!use_week_year && year < 1) ||
+    year < -292269055 ||
+    year > 292278995 ||
+    (use_week_year && (week_year < -292269055 || week_year > 292278995)) {
     raise Invalid("year outside Java Date long-millisecond calendar envelope")
   }
-  // CalendarBuilder resolves H/k as the 24-hour field group even when an
-  // AM/PM or h/K token follows it. The 12-hour fields remain consistency
-  // constraints, not a competing value that can override an explicit H/k.
-  hour = hour24.unwrap_or(
-    hour12.unwrap_or(0) + (if ampm < 0 { 0 } else { ampm }) * 12,
-  )
-  if (hour24 is Some(_) && !hour24_valid) ||
-    (hour12 is Some(_) && !hour12_valid) {
+  if weekday == -2 ||
+    week_number < 1 ||
+    week_number > 53 ||
+    (has_week_of_month && (week_of_month < 1 || week_of_month > 6)) ||
+    (has_weekday_ordinal && (weekday_ordinal < 1 || weekday_ordinal > 5)) ||
+    (has_day_of_year && (day_of_year < 1 || day_of_year > 366)) ||
+    (!use_week_year && (day < 1 || day > 31 || month < 1 || month > 12)) {
+    raise Invalid("calendar field outside range")
+  }
+  // Only the final raw offset stamp is subject to Calendar's range.
+  // A later numeric or named field may replace an earlier offset.
+  if zone.raw is Some(raw) && (raw < -13 * 3600 || raw > 14 * 3600) {
+    raise Invalid("timezone offset outside -13:00..+14:00")
+  }
+  // H/k and K/h are separate stamps and must ultimately agree.
+  if (hour12 is Some(v) && (v < 0 || v > 11)) ||
+    (hour24 is Some(v) && (v < 0 || v > 23)) ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59 ||
+    millis < 0 ||
+    millis > 999 {
     raise Invalid("invalid clock field value")
   }
+  let hour = hour24.unwrap_or(
+    hour12.unwrap_or(0) + (if ampm < 0 { 0 } else { ampm }) * 12,
+  )
   // Every explicitly supplied clock field must agree with the resolved time.
   if (hour24 is Some(value) && value != hour) ||
     (hour12 is Some(value) && value != hour % 12) ||
     (ampm >= 0 && ampm != hour / 12) {
     raise Invalid("conflicting hour fields")
   }
-  // Resolve the exact pivot instant before validating century-sensitive fields.
-  if (ambiguous_year && year == start_year) ||
-    (ambiguous_week_year && week_year == start_year) {
-    let effective_year = if before_common_era { 1 - year } else { year }
-    let effective_week_year = if before_common_era {
-      1 - week_year
-    } else {
-      week_year
+  let check_century = !next_century && ambiguous_year
+  if next_century {
+    if has_calendar_year {
+      year += 100
     }
-    let candidate_days = if has_week_year && has_week_number {
-      first_week_start(effective_week_year) +
-      (week_number - 1).to_int64() * 7L +
-      weekday.to_int64()
-    } else if has_day_of_year {
-      days_from_date(effective_year, 1, 1) + (day_of_year - 1).to_int64()
-    } else if has_week_of_month {
-      let first = days_from_date(effective_year, month, 1)
-      first -
-      weekday_index(first).to_int64() +
-      (week_of_month - 1).to_int64() * 7L +
-      weekday.to_int64()
-    } else if has_weekday_ordinal {
-      let first = days_from_date(effective_year, month, 1)
-      first +
-      ((weekday - weekday_index(first) + 7) % 7).to_int64() +
-      ((if has_weekday_ordinal { weekday_ordinal } else { 1 }) - 1).to_int64() *
-      7L
-    } else {
-      days_from_date(effective_year, month, day)
-    }
-    let wall = candidate_days.to_double() * 86400000.0 +
-      (hour * 3600000 + minute * 60000 + second * 1000 + millis).to_double()
-    let candidate = wall - date_zone_offset(zone, wall).to_double() * 1000.0
-    if candidate < century_start {
-      if ambiguous_year {
-        year += 100
-      }
-      if ambiguous_week_year {
-        week_year += 100
-      }
+    if has_week_year {
+      week_year += 100
     }
   }
   if before_common_era {
     year = 1 - year
   }
-  if before_common_era {
-    week_year = 1 - week_year
-  }
-  // GregorianCalendar cannot resolve a BC calendar date as week-year 1 AD.
-  // Without an explicit BC era, Y=1 plus D must not silently borrow year 0.
-  if !before_common_era &&
-    !has_calendar_year &&
-    !has_month &&
-    !has_week_number &&
-    has_week_year &&
-    has_day_of_year &&
-    week_year == 1 {
-    raise Invalid("week-year 1 day-of-year crosses the era boundary")
-  }
-  if has_week_year &&
-    !has_calendar_year &&
-    !has_week_number &&
-    has_day_of_year &&
-    week_year == 1582 {
-    raise Invalid(
-      "week-year/day-of-year combination is unresolved at Gregorian cutover",
-    )
-  }
-  // CalendarBuilder keeps Y as a week-year, but when a later weekday-group
-  // selector competes with D it resolves D in the adjacent calendar year
-  // whose resulting week-year matches Y. Y+D alone is not a complete date.
-  if has_calendar_year &&
-    has_week_year &&
-    has_day_of_year &&
-    week_year_stamp > year_stamp {
-    raise Invalid("calendar year, week-year, and day-of-year conflict")
-  }
-  if has_week_year &&
-    has_day_of_year &&
-    !has_week_number &&
-    weekday_stamp < 0 &&
-    (has_weekday_ordinal || has_week_of_month) {
-    raise Invalid("month-week field needs a weekday with week-year/day-of-year")
-  }
-  if !has_calendar_year && has_week_year && has_day_of_year && !has_week_number {
-    let later_weekday_selector = day_stamp > doy_stamp ||
-      weekday_stamp > doy_stamp ||
-      weekday_ordinal_stamp > doy_stamp ||
-      week_of_month_stamp > doy_stamp
-    if !later_weekday_selector {
-      raise Invalid("week-year and day-of-year do not select a complete date")
-    }
-    let this_year_days = days_from_date(week_year, 1, 1) +
-      (day_of_year - 1).to_int64()
-    let prior_year_days = days_from_date(week_year - 1, 1, 1) +
-      (day_of_year - 1).to_int64()
-    let selected_days = if week_year_and_number(this_year_days).0 == week_year {
-      year = week_year
-      this_year_days
-    } else if week_year > 1 &&
-      week_year_and_number(prior_year_days).0 == week_year {
-      year = week_year - 1
-      prior_year_days
-    } else {
-      raise Invalid("day-of-year falls outside the selected week-year")
-    }
-    if week_year_and_number(selected_days).1 != 1 {
-      raise Invalid("week-year/day-of-year does not resolve within week one")
-    }
-    if weekday_stamp >= 0 && weekday_index(selected_days) != weekday {
-      raise Invalid("weekday conflicts with selected day-of-year")
-    }
-  }
-
-  // CalendarBuilder treats Y as the week-year family, which takes precedence
-  // over day-of-month and weekday-ordinal fields even if those tokens occur
-  // later in the pattern. Calendar year and day-of-year remain competing
-  // calendar-date fields and retain stamp ordering.
-  if has_week_year &&
-    has_week_number &&
-    has_day_of_year &&
-    week_year_stamp > doy_stamp &&
-    (!has_calendar_year || week_year_stamp > year_stamp) {
-    let selected_week = if has_week_number { week_number } else { 1 }
-    let selected_weekday = if weekday < 0 { 0 } else { weekday }
-    let selected_days = first_week_start(week_year) +
-      (selected_week - 1).to_int64() * 7L +
-      selected_weekday.to_int64()
-    let (selected_calendar_year, _, _) = date_from_days(selected_days)
-    let selected_day_of_year = selected_days -
-      days_from_date(selected_calendar_year, 1, 1) +
-      1L
-    if selected_day_of_year != day_of_year.to_int64() {
-      raise Invalid("day-of-year conflicts with week-year fields")
-    }
-  }
-  let calendar_choice = [year_stamp, doy_stamp].fold(init=-1, fn(best, next) {
-    if next > best {
-      next
-    } else {
-      best
-    }
-  })
-  let use_week_year = has_week_year &&
-    has_week_number &&
-    week_year_stamp > calendar_choice
+  let selected = date_calendar_selection(
+    month_stamp, day_stamp, week_of_month_stamp, weekday_ordinal_stamp, doy_stamp,
+    week_stamp, weekday_stamp,
+  )
+  // CalendarBuilder selects setWeekDate when Y is newer than y. It
+  // replaces calendar year/month/day. D, W and F remain constraints on
+  // that date, not competing ways to choose it. Absent w defaults to 1.
   if use_week_year {
-    if week_number < 1 || week_number > 53 {
-      raise Invalid("week date outside supported range")
-    }
-    let selected_year = if week_year_stamp >= 0 { week_year } else { year }
+    // setWeekDate builds with the effective era but compares the
+    // resulting signed week year to the original (unconverted) Y.
+    // The era is taken from the normalized preceding calendar year.
     let dow = if weekday < 0 { 0 } else { weekday }
+    let bc = prior_date_is_bc(
+      year, month, day, selected, dow, week_of_month, weekday_ordinal, week_number,
+      day_of_year,
+    )
+    let selected_year = if bc { 1 - week_year } else { week_year }
     let actual_days = first_week_start(selected_year) +
       (week_number - 1).to_int64() * 7L +
       dow.to_int64()
@@ -857,9 +847,8 @@ fn parse_date_window(
       7L +
       1L
     let day_of_year_value = resolved - days_from_date(actual_year, 1, 1) + 1L
-    if wy != selected_year ||
+    if strict_week_year(resolved, actual_year, wy) != week_year ||
       wn != week_number ||
-      (selected_year == 1 && actual_year == 0) ||
       (
         has_weekday_ordinal &&
         (resolved - first) / 7L + 1L != weekday_ordinal.to_int64()
@@ -871,40 +860,6 @@ fn parse_date_window(
     year = actual_year
     month = actual_month
     day = actual_day
-  } else if has_week_year && week_year_stamp > calendar_choice {
-    // A week year without w resolves within week one. A supplied weekday
-    // selects the corresponding day; W/F cannot resolve without a calendar
-    // month in strict GregorianCalendar parsing.
-    let wy = if week_year_stamp > year_stamp { week_year } else { year }
-    let wn = if week_stamp >= 0 { week_number } else { 1 }
-    let dow = if weekday < 0 { 0 } else { weekday }
-    let actual_days = first_week_start(wy) +
-      (wn - 1).to_int64() * 7L +
-      dow.to_int64()
-    let (ty, tm, td) = date_from_days(actual_days)
-    if wy == 1 && ty == 0 {
-      raise Invalid("week-year date falls before the AD era")
-    }
-    let resolved = days_from_date(ty, tm, td)
-    let first = days_from_date(ty, tm, 1)
-    let resolved_day_of_year = resolved - days_from_date(ty, 1, 1) + 1L
-    if has_day_of_year && resolved_day_of_year != day_of_year.to_int64() {
-      raise Invalid("day-of-year conflicts with selected week-year")
-    }
-    if (
-        has_weekday_ordinal &&
-        (resolved - first) / 7L + 1L != weekday_ordinal.to_int64()
-      ) ||
-      (
-        has_week_of_month &&
-        (resolved - (first - weekday_index(first).to_int64())) / 7L + 1L !=
-        week_of_month.to_int64()
-      ) {
-      raise Invalid("week fields conflict with week-year date")
-    }
-    year = ty
-    month = tm
-    day = td
   } else {
     // Preserve requested calendar values so non-lenient Weka semantics can
     // reject fields that normalize during GregorianCalendar.computeTime().
@@ -914,14 +869,8 @@ fn parse_date_window(
     // Missing fields follow Calendar.clear(): 1970, January and midnight.
     // A supplied weekday without a day chooses its first occurrence in month;
     // W/F/w choose Sunday if the weekday itself was omitted.
-    let selected = date_calendar_selection(
-      month_stamp, day_stamp, week_of_month_stamp, weekday_ordinal_stamp, doy_stamp,
-      week_stamp, weekday_stamp,
-    )
-    let week_year_day_of_year = has_week_year &&
-      has_day_of_year &&
-      !has_week_number
-    if selected == 3 || week_year_day_of_year {
+
+    if selected == 3 {
       let target = days_from_date(year, 1, 1) + (day_of_year - 1).to_int64()
       let (ty, tm, td) = date_from_days(target)
       let day_of_month_wins = has_day && doy_stamp < day_stamp
@@ -939,24 +888,10 @@ fn parse_date_window(
     } else if !has_day || selected != 0 {
       let dow = if weekday < 0 { 0 } else { weekday }
       let first = days_from_date(year, month, 1)
-      let target = if selected == 1 {
-        first -
-        weekday_index(first).to_int64() +
-        (week_of_month - 1).to_int64() * 7L +
-        dow.to_int64()
-      } else if selected == 2 {
-        let ordinal = if has_weekday_ordinal { weekday_ordinal } else { 1 }
-        first +
-        ((dow - weekday_index(first) + 7) % 7).to_int64() +
-        (ordinal - 1).to_int64() * 7L
-      } else if selected == 4 {
-        first_week_start(year) +
-        (week_number - 1).to_int64() * 7L +
-        dow.to_int64()
-      } else {
-        first
-      }
-      if has_month && year == 1582 && month == 10 && !has_week_number {
+      let target = date_selector_target(
+        selected, year, first, dow, week_of_month, weekday_ordinal, week_number,
+      )
+      if year == 1582 && month == 10 && (selected == 1 || selected == 2) {
         let cutover_first = days_from_date(1582, 10, 1)
         let civil_offset = target - cutover_first
         if civil_offset >= 4L && civil_offset <= 13L {
@@ -1015,38 +950,18 @@ fn parse_date_window(
     month > 12 ||
     day < 1 ||
     day > month_days(year, month) ||
-    (year == 1582 && month == 10 && day >= 5 && day <= 14) ||
-    hour > 23 ||
-    minute > 59 ||
-    second > 59 ||
-    millis > 999 {
+    (year == 1582 && month == 10 && day >= 5 && day <= 14) {
     raise Invalid("invalid Gregorian date/time")
   }
-  // In the cutover month Calendar's strict W/F selector cannot resolve the
-  // skipped civil days. An explicit day without a weekday instead validates
-  // the derived week fields, and is not subject to selector rejection.
-  if year == 1582 &&
+  // Only a winning W/F selector constructs a civil date in the skipped
+  // interval. If d, D or w won instead, the week fields merely constrain
+  // the result and were checked above against continuous elapsed days.
+  if !use_week_year &&
+    year == 1582 &&
     month == 10 &&
-    !has_week_number &&
-    !has_week_year &&
-    (has_week_of_month || has_weekday_ordinal) &&
-    (!has_day || weekday >= 0) &&
-    (
-      !has_day_of_year ||
-      doy_stamp < (if has_week_of_month { week_of_month_stamp } else { -1 }) ||
-      doy_stamp < weekday_ordinal_stamp
-    ) {
-    let sequence = if has_week_of_month {
-      week_of_month
-    } else {
-      weekday_ordinal
-    }
-    if weekday < 1 ||
-      weekday > 4 ||
-      sequence != 1 ||
-      (has_week_of_month && has_weekday_ordinal && weekday_ordinal != 1) {
-      raise Invalid("week fields invalid at Gregorian cutover")
-    }
+    day >= 15 &&
+    (selected == 1 || selected == 2) {
+    raise Invalid("week fields invalid at Gregorian cutover")
   }
   let days = days_from_date(year, month, day)
   // Strict GregorianCalendar validates an explicitly supplied weekday against
@@ -1054,19 +969,55 @@ fn parse_date_window(
   if has_day && weekday >= 0 && weekday_index(days) != weekday {
     raise Invalid("weekday conflicts with calendar date")
   }
-  let wall = days.to_double() * 86400000.0 +
-    (hour * 3600000 + minute * 60000 + second * 1000 + millis).to_double()
-  let value = wall - date_zone_offset(zone, wall).to_double() * 1000.0
+  let clock = hour * 3600000 + minute * 60000 + second * 1000 + millis
+  let wall = days.to_double() * 86400000.0 + clock.to_double()
+  let shift = date_zone_offset(zone, wall) * 1000
+  // Java validates the integer instant before Weka stores it as a Double.
+  // A rounded wall clock may be off by an entire ULP after subtracting a
+  // zone, and even an out-of-range instant can round to a legal endpoint.
+  let value = date_epoch(days, clock - shift)
   let normalized = date_zone_normalized_wall(zone, value)
-  if normalized != wall &&
+  if normalized != value + shift.to_double() &&
     date_format_at(normalized, parts, 0) != date_format_at(wall, parts, 0) {
     raise Invalid("date fields changed by timezone normalization")
   }
-  if value < -9223372036854775808.0 || value > 9223372036854775808.0 {
-    raise Invalid("date exceeds Java Date long-millisecond range")
+  // Compare the actual resolved instant (including week selectors and
+  // offset), not a second, approximate implementation of field selection.
+  // At most one retry; the first pass has not changed the column state.
+  if check_century && value < century_start {
+    return parse_date_window(
+      text,
+      pattern,
+      century_start,
+      context~,
+      next_century=true,
+    )
   }
   context.id = zone.id
   value
+}
+
+///|
+// Normalize to a quotient and remainder of like signs so even the
+// multiplication at Long.MIN_VALUE cannot overflow before addition.
+fn date_epoch(days : Int64, clock : Int32) -> Double raise ArffError {
+  let carry = date_floor_div64(clock.to_int64(), 86400000L)
+  let day = days + carry
+  let rest = clock.to_int64() - carry * 86400000L
+  let (q, r) = if day < 0L && rest != 0L {
+    (day + 1L, rest - 86400000L)
+  } else {
+    (day, rest)
+  }
+  let limit = 9223372036854775807L / 86400000L
+  let tail = 9223372036854775807L % 86400000L
+  if q > limit ||
+    q < -limit ||
+    (q == limit && r > tail) ||
+    (q == -limit && r < -tail - 1L) {
+    raise Invalid("date exceeds Java Date long-millisecond range")
+  }
+  (q * 86400000L + r).to_double()
 }
 
 ///|
@@ -1081,48 +1032,113 @@ fn padded_date(value : Int32, width : Int32) -> String {
 }
 
 ///|
-fn date_format_at(
-  value : Double,
-  parts : Array[DatePart],
-  zone : Int32,
-  zone_name~ : String = "",
-  full_year~ : Bool = false,
-) -> String raise ArffError {
-  let value = value + zone.to_double() * 60000.0
+// GregorianCalendar.getWeekYear probes the next January without
+// clearing the BC era. Its YEAR = y + 1 then means astronomical -y.
+// WEEK_OF_YEAR is still determined independently by the week starts.
+fn strict_week_year(days : Int64, year : Int32, ordinary : Int32) -> Int32 {
+  if year > 0 {
+    return ordinary
+  }
+  let remaining = days_from_date(year + 1, 1, 1) - days
+  let overlap = weekday_index(days_from_date(-year, 1, 1))
+  year + (if remaining <= overlap.to_int64() { 1 } else { 0 })
+}
+
+///|
+fn date_integer_instant(value : Double) -> Int64 raise ArffError {
   if !finite(value) ||
     value < -9223372036854775808.0 ||
     value > 9223372036854775808.0 {
     raise Invalid("date exceeds Java Date long-millisecond range")
   }
-  // Java casts a double at +2^63 to Long.MAX_VALUE (saturating). The
-  // nearest representable Double cannot encode Long.MAX_VALUE itself.
-  let positive_long_edge = value == 9223372036854775808.0
-  let mut days = if positive_long_edge {
-    9223372036854775807L / 86400000L
-  } else {
-    (value / 86400000.0).to_int64()
+  // Java saturates +2^63 to the largest long, which has no exact Double.
+  if value == 9223372036854775808.0 {
+    return 9223372036854775807L
   }
-  if !positive_long_edge && days.to_double() * 86400000.0 > value {
-    days -= 1L
-  }
-  let rem = if positive_long_edge {
-    (9223372036854775807L % 86400000L).to_double()
-  } else {
-    value - days.to_double() * 86400000.0
-  }
-  if rem != rem.to_int().to_double() {
+  let instant = value.to_int64()
+  if instant.to_double() != value {
     raise Invalid("date must contain whole milliseconds")
   }
-  let rest = rem.to_int()
+  instant
+}
+
+///|
+// Numeric aliases that set the same Calendar field. In particular,
+// an H stamp does not supersede h: those two still constrain each other.
+fn date_stamp(c : Char) -> Char {
+  match c {
+    'k' => 'H'
+    'h' => 'K'
+    'L' => 'M'
+    'E' => 'u'
+    _ => c
+  }
+}
+
+///|
+fn date_overridden(
+  parts : Array[DatePart],
+  index : Int32,
+  c : Char,
+  use_week_year : Bool,
+) -> Bool {
+  // setWeekDate replaces MONTH and DAY_OF_MONTH even when they appear
+  // after Y. D, W and F are still strict constraints on the result.
+  if use_week_year && (c == 'M' || c == 'L' || c == 'd') {
+    return true
+  }
+  for i in (index + 1)..<parts.length() {
+    if parts[i] is Field(next, _) &&
+      (date_stamp(next) == date_stamp(c) || (c == 'Y' && next == 'y')) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn date_format_at(
+  value : Double,
+  parts : Array[DatePart],
+  zone : Int32,
+  zone_name~ : String = "",
+  adjust_ms~ : Int32 = 0,
+  full_year~ : Bool = false,
+  literal_year~ : Bool = false,
+  prior_year~ : Int32? = None,
+) -> String raise ArffError {
+  let instant = date_integer_instant(value)
+  let civil = instant % 86400000L +
+    zone.to_int64() * 60000L +
+    adjust_ms.to_int64()
+  let carry = date_floor_div64(civil, 86400000L)
+  let days = instant / 86400000L + carry
+  let rest = (civil - carry * 86400000L).to_int()
   let (y, m, d) = date_from_days(days)
-  let out = StringBuilder()
+  // Prefer signed astronomical Y with AD, except at the BC/AD
+  // boundary where the strict week-year check needs the BC stamp.
+  let mut use_week_year = false
   for part in parts {
+    match part {
+      Field('Y', _) => use_week_year = true
+      Field('y', _) => use_week_year = false
+      _ => ()
+    }
+  }
+  let emit_bc = if y <= 0 && use_week_year {
+    let (wy, _) = week_year_and_number(days)
+    strict_week_year(days, y, wy) != wy
+  } else {
+    y <= 0
+  }
+  let out = StringBuilder()
+  for index, part in parts {
     match part {
       Literal(s) => out.write_string(s)
       Field(c, n) =>
         match c {
           'X' => out.write_string(date_format_zone(zone, c, n))
-          'G' => out.write_string(if y <= 0 { "BC" } else { "AD" })
+          'G' => out.write_string(if emit_bc { "BC" } else { "AD" })
           'z' | 'Z' =>
             out.write_string(
               if zone_name == "" {
@@ -1138,7 +1154,13 @@ fn date_format_at(
             let hour = rest / 3600000
             let v = match c {
               'y' => {
-                let year_of_era = if y <= 0 { 1 - y } else { y }
+                let year_of_era = prior_year.unwrap_or(
+                  if y <= 0 {
+                    1 - y
+                  } else {
+                    y
+                  },
+                )
                 if n == 2 && !full_year {
                   year_of_era % 100
                 } else {
@@ -1146,12 +1168,11 @@ fn date_format_at(
                 }
               }
               'Y' => {
-                let (wy, _) = week_year_and_number(days)
-                let year_of_era = if wy <= 0 { 1 - wy } else { wy }
-                if n == 2 && !full_year {
-                  year_of_era % 100
+                let wy = strict_week_year(days, y, week_year_and_number(days).0)
+                if n == 2 && !full_year && wy > 0 {
+                  wy % 100
                 } else {
-                  year_of_era
+                  wy
                 }
               }
               'w' => week_year_and_number(days).1
@@ -1186,7 +1207,36 @@ fn date_format_at(
             } else {
               n
             }
-            out.write_string(padded_date(v, width))
+            if date_adjacent_number(parts, index) &&
+              (width > n || v.to_string().length() > n) &&
+              date_overridden(parts, index, c, use_week_year) {
+              // A winning stamp supplies the actual value. Keep the first one
+              // legal and inside its width (e.g. Hmm HH at 16:30). The
+              // complete candidate must still parse to the exact instant.
+              out.write_string(padded_date(1, n))
+            } else if literal_year &&
+              (c == 'y' || c == 'Y') &&
+              n == 2 &&
+              v >= -9 &&
+              v <= 9 {
+              // Preserve the fixed field boundary without presenting two
+              // digits to SimpleDateFormat's sliding-century rule.
+              if v >= 0 {
+                out.write_char(' ')
+              }
+              out.write_string(v.to_string())
+            } else if v < 0 {
+              out.write_char('-')
+              // The sign also counts towards the fixed adjacent field width.
+              let digits = if date_adjacent_number(parts, index) {
+                width - 1
+              } else {
+                width
+              }
+              out.write_string(padded_date(-v, digits))
+            } else {
+              out.write_string(padded_date(v, width))
+            }
           }
         }
     }
@@ -1196,10 +1246,27 @@ fn date_format_at(
 
 ///|
 pub fn format_date(value : Double, pattern : String) -> String raise ArffError {
+  format_date_in_column(
+    value,
+    pattern,
+    date_century_start(),
+    DateContext::new(),
+  )
+}
+
+///|
+fn format_date_in_column(
+  value : Double,
+  pattern : String,
+  pivot : Double,
+  context : DateContext,
+) -> String raise ArffError {
   let parts = date_parts(pattern)
   let mut has_zone = false
   let mut has_named_zone = false
   let mut short_year = false
+  let mut calendar_year = false
+  let mut prior_year_matters = false
   let mut has_millis = false
   let mut quantum = 86400000
   for part in parts {
@@ -1210,7 +1277,15 @@ pub fn format_date(value : Double, pattern : String) -> String raise ArffError {
           has_named_zone = true
         }
         'X' => has_zone = true
-        'y' | 'Y' => if n <= 2 { short_year = true }
+        'y' | 'Y' => {
+          if n <= 2 {
+            short_year = true
+          }
+          if c == 'y' {
+            calendar_year = true
+          }
+          prior_year_matters = c == 'Y' && calendar_year
+        }
         'a' => if quantum > 43200000 { quantum = 43200000 }
         'H' | 'h' | 'K' | 'k' => if quantum > 3600000 { quantum = 3600000 }
         'm' => if quantum > 60000 { quantum = 60000 }
@@ -1220,29 +1295,74 @@ pub fn format_date(value : Double, pattern : String) -> String raise ArffError {
       }
     }
   }
-  let pivot = date_century_start()
   // Each representation, including the long-year fallback, must reparse
   // to exactly the same instant. In particular yyMMdd cannot be widened.
-  fn candidate(wall : Double, offset : Int32, name : String) -> String? {
-    for i in 0..<(if short_year { 2 } else { 1 }) {
+  let instant = date_integer_instant(value)
+  let wide = value >= 9007199254740992.0 || value <= -9007199254740992.0
+  fn candidate(shift : Int32, offset : Int32, name : String) -> String? {
+    let mut adjustment = shift
+    if wide {
+      // A coarse pattern may have produced this Double from a nearby
+      // integral second/minute. Try the closest civil time expressible
+      // by the pattern; the exact reparse below is still mandatory.
+      let rem = (instant % quantum.to_int64()).to_int() + shift + offset * 60000
+      let part = (rem % quantum + quantum) % quantum
+      let last = if has_millis { 999 } else { 0 }
+      if part > last {
+        let delta = if part - last <= quantum - part {
+          last - part
+        } else {
+          quantum - part
+        }
+        if delta < -512 || delta > 512 {
+          return None
+        }
+        adjustment += delta
+      }
+    }
+    // If Y wins, y supplies only the preliminary era. Near the era
+    // boundary its natural spelling may roll into the other era. Try
+    // anchors on both sides, still requiring an exact parse in context.
+    let spellings = if short_year { 3 } else { 1 }
+    for
+      attempt in 0..<(if prior_year_matters {
+        3 * spellings
+      } else {
+        spellings
+      }) {
+      let i = attempt % spellings
+      let prior_year = match attempt / spellings {
+        0 => None
+        1 => Some(0)
+        _ => Some(2)
+      }
       let text = date_format_at(
-        wall,
+        value,
         parts,
         offset,
+        adjust_ms=adjustment,
         zone_name=name,
         full_year=i == 1,
+        literal_year=i == 2,
+        prior_year~,
       ) catch {
         _ => continue
       }
-      if (try parse_date_window(text, pattern, pivot) == value catch {
+      // A previous named zone takes precedence over global names. Test
+      // candidates transactionally so failed spellings cannot leak state.
+      let trial = { ..context, id: context.id, }
+      if (try
+          parse_date_window(text, pattern, pivot, context=trial) == value
+        catch {
           _ => false
         }) {
+        context.id = trial.id
         return Some(text)
       }
     }
     None
   }
-  if candidate(value, 0, "") is Some(text) {
+  if candidate(0, 0, "") is Some(text) {
     return text
   }
   // S supplies the fraction independently of s. In HH:mm.SSS the
@@ -1253,16 +1373,19 @@ pub fn format_date(value : Double, pattern : String) -> String raise ArffError {
   } else {
     value
   }
-  if has_zone && (quantum < 60000 || aligned % 60000.0 == 0.0) {
+  if has_zone && (wide || quantum < 60000 || aligned % 60000.0 == 0.0) {
     // A date-only z/Z/X pattern may represent local midnight, not UTC midnight.
     // Try the smallest fixed offset that preserves every supplied millisecond.
-    for magnitude = 1; magnitude <= 1439; magnitude = magnitude + 1 {
+    for magnitude = 1; magnitude <= 14 * 60; magnitude = magnitude + 1 {
       for zone in [magnitude, -magnitude] {
-        let shifted = aligned + zone.to_double() * 60000.0
-        if shifted % quantum.to_double() != 0.0 {
+        if zone < -13 * 60 {
           continue
         }
-        if candidate(value, zone, "") is Some(text) {
+        let shifted = aligned + zone.to_double() * 60000.0
+        if !wide && shifted % quantum.to_double() != 0.0 {
+          continue
+        }
+        if candidate(0, zone, "") is Some(text) {
           return text
         }
       }
@@ -1272,7 +1395,7 @@ pub fn format_date(value : Double, pattern : String) -> String raise ArffError {
   // Neither UTC nor a numeric offset can encode such a local midnight.
   // Try the existing English standard/daylight names with their actual
   // historical wall times. Never round the epoch or emit a name for X.
-  if has_named_zone && aligned % 1000.0 == 0.0 {
+  if has_named_zone && (wide || aligned % 1000.0 == 0.0) {
     for index, (initial, start, count) in date_zone_utc_meta {
       let (raw, dst) = date_zone_lookup(
         value, initial, start, count, date_zone_utc_events,
@@ -1292,11 +1415,11 @@ pub fn format_date(value : Double, pattern : String) -> String raise ArffError {
         } else {
           saving
         }
-        let shift = (raw + extra).to_double() * 1000.0
-        if (aligned + shift) % quantum.to_double() != 0.0 {
+        let shift = (raw + extra) * 1000
+        if !wide && (aligned + shift.to_double()) % quantum.to_double() != 0.0 {
           continue
         }
-        if candidate(value + shift, 0, date_zone_rule_names[index][column])
+        if candidate(shift, 0, date_zone_rule_names[index][column])
           is Some(text) {
           return text
         }

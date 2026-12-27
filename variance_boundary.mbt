@@ -1,7 +1,7 @@
 ///|
-// Only called near binary64 overflow, after validation. In units of 2^-1074
+// Only called near binary64 underflow or overflow, after validation. In units of 2^-1074
 // every finite number is a signed integer. Keep sums and squares exact so
-// a rounding error in the fast normalized path cannot decide overflow.
+// a rounding error in the fast normalized path cannot erase or invent the last bit.
 fn boundary_variance(
   rows : Array[Record],
   index : Int32,
@@ -23,12 +23,7 @@ fn boundary_variance(
   }
   let n = @bigint.BigInt::from_int(count)
   let numerator = n * squares - sum * sum
-  // In the top binade a binary64 ULP is 2^971, i.e. 2^(2148+971)
-  // squared input units. Round once to nearest, ties to even.
-  let unit = (n * @bigint.BigInt::from_int(count - 1)) << 3119
-  let significand = rounded_significand(numerator, unit)
-  if significand >= 0x20000000000000UL {
-    raise Invalid("sample variance overflow")
-  }
-  ((2045UL << 52) + significand).reinterpret_as_double()
+  // Squared terms are in units of 2^-2148. Convert to 2^-1074 units
+  // in the denominator, keeping the remainder until the final rounding.
+  rounded_binary64(numerator, (n * @bigint.BigInt::from_int(count - 1)) << 1074)
 }
